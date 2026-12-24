@@ -78,7 +78,7 @@ static int clocks_start(void)
     return 0;
 }
 
-static void esb_event_handler(struct esb_evt const *event)
+static void sgb_esb_event_handler(struct esb_evt const *event)
 {
     struct esb_payload rx_payload;
     if (event->evt_id == ESB_EVENT_RX_RECEIVED) {
@@ -103,7 +103,7 @@ static int rf_init_rx(void)
     cfg.protocol = ESB_PROTOCOL_ESB_DPL;
     cfg.bitrate = ESB_BITRATE_2MBPS;
     cfg.mode = ESB_MODE_PRX;
-    cfg.event_handler = esb_event_handler;
+    cfg.event_handler = sgb_esb_event_handler;
     cfg.selective_auto_ack = true;
 
     int err = esb_init(&cfg);
