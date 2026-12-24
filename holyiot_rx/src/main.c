@@ -139,7 +139,7 @@ static int rf_init_rx(void)
 static void cdc_dfu_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
-    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
+    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart));
     if (!device_is_ready(uart)) {
         return;
     }
@@ -148,7 +148,11 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
     while (1) {
         unsigned char c;
         if (uart_poll_in(uart, &c) == 0) {
+            uart_poll_out(uart, c);
             if (c == '\r' || c == '\n') {
+                if (c == '\r') {
+                    uart_poll_out(uart, '\n');
+                }
                 buf[idx] = '\0';
                 if (strcmp(buf, "dfu") == 0) {
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);

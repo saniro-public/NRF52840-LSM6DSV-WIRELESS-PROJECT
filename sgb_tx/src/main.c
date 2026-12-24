@@ -6,8 +6,10 @@
 #include <zephyr/drivers/clock_control/nrf_clock_control.h>
 #include <zephyr/usb/usb_device.h>
 #include <zephyr/sys/reboot.h>
+#include <hal/nrf_gpio.h>
 #include <hal/nrf_power.h>
 #include <esb.h>
+#include <stdio.h>
 #include <string.h>
 #include "sgb_rf_protocol.h"
 
@@ -141,11 +143,14 @@ static inline int16_t clamp_i16(int32_t v)
     return (int16_t)v;
 }
 
-/* Optional USB CDC 'dfu' listener thread so tracker can enter UF2 via PuTTY */
+static volatile uint32_t tx_pkt_count = 0;
+static volatile uint8_t lsm_who_am_i = 0;
+
+/* Optional USB CDC 'dfu'/'status' listener thread so tracker can enter UF2 or report status via PuTTY */
 static void cdc_dfu_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
-    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
+    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart));
     if (!device_is_ready(uart)) {
         return;
     }
@@ -154,11 +159,24 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
     while (1) {
         unsigned char c;
         if (uart_poll_in(uart, &c) == 0) {
+            uart_poll_out(uart, c);
             if (c == '\r' || c == '\n') {
+                if (c == '\r') {
+                    uart_poll_out(uart, '\n');
+                }
                 buf[idx] = '\0';
                 if (strcmp(buf, "dfu") == 0) {
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
+                } else if (strcmp(buf, "status") == 0) {
+                    char msg[64];
+                    int len = snprintf(msg, sizeof(msg),
+                        "tx=%u who=0x%02x\r\n",
+                        (unsigned int)tx_pkt_count,
+                        (unsigned int)lsm_who_am_i);
+                    for (int i = 0; i < len; i++) {
+                        uart_poll_out(uart, (unsigned char)msg[i]);
+                    }
                 }
                 idx = 0;
             } else if (idx < (int)sizeof(buf) - 1) {
@@ -177,11 +195,19 @@ int main(void)
     clocks_start();
     usb_enable(NULL);
 
+    /* ProMicro nRF52840 blue LED (P0.15) toggles every 256 TX packets */
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 15));
+    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 15));
+
     if (!spi_is_ready_dt(&lsm_spi)) {
         return -ENODEV;
     }
 
     lsm_init_1920hz();
+    uint8_t who = 0;
+    if (lsm_read_regs(LSM_WHO_AM_I, &who, 1) == 0) {
+        lsm_who_am_i = who;
+    }
     rf_init();
 
     /* 400 ms stationary gyro ZRO auto-calibration at boot */
@@ -266,6 +292,10 @@ int main(void)
             memcpy(tx_payload.data, &pkt, sizeof(pkt));
             esb_flush_tx();
             esb_write_payload(&tx_payload);
+            tx_pkt_count++;
+            if ((tx_pkt_count & 0xFF) == 0) {
+                nrf_gpio_pin_toggle(NRF_GPIO_PIN_MAP(0, 15));
+            }
         }
 
         /* Exact 1000 Hz (1000 us) transmit cadence */

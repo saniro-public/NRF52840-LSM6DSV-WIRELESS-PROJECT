@@ -32,8 +32,4 @@
     };
 };
 
-&zephyr_udc0 {
-    cdc_acm_uart0: cdc_acm_uart0 {
-        compatible = "zephyr,cdc-acm-uart";
-    };
-};
+/* nrf52840dongle/nrf52840 already defines cdc_acm_uart under &zephyr_udc0. */
