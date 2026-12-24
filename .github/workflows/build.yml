@@ -21,14 +21,11 @@ jobs:
 
           # GitHub Actions overrides container ENTRYPOINT and sets HOME=/github/home,
           # while the pre-installed NCS toolchain lives under /root/ncs.
-          HOME=/root nrfutil toolchain-manager list || true
-          ls -la /workdir /root/ncs || true
-
           HOME=/root nrfutil toolchain-manager launch --shell /bin/bash -- -c '
             set -e
             cd /workdir
             for ORIENT in normal inverted handheld; do
-              west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
+              west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
                 -d "${APP_ROOT}/build_tx_${ORIENT}" -- -DSGB_ORIENTATION=${ORIENT}
               if [ -f "${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
                 OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr"
@@ -44,7 +41,7 @@ jobs:
                 "${APP_ROOT}/dist/sgb-tx-${ORIENT}-adauf2.uf2" 0x1000 0xADA52840
             done
 
-            west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+            west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
               -d "${APP_ROOT}/build_rx"
             if [ -f "${APP_ROOT}/build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
               OUT_DIR="${APP_ROOT}/build_rx/holyiot_rx/zephyr"
