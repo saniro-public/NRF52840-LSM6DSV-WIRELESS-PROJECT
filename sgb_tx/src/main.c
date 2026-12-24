@@ -203,6 +203,25 @@ int main(void)
         return -ENODEV;
     }
 
+    /* Power on ProMicro StackedSPI LSM6DSV rails (VCC=P0.17 HIGH, GND=P0.20 LOW, high-drive) */
+    nrf_gpio_cfg(NRF_GPIO_PIN_MAP(0, 17),
+                 NRF_GPIO_PIN_DIR_OUTPUT,
+                 NRF_GPIO_PIN_INPUT_DISCONNECT,
+                 NRF_GPIO_PIN_NOPULL,
+                 NRF_GPIO_PIN_H0H1,
+                 NRF_GPIO_PIN_NOSENSE);
+    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 17));
+
+    nrf_gpio_cfg(NRF_GPIO_PIN_MAP(0, 20),
+                 NRF_GPIO_PIN_DIR_OUTPUT,
+                 NRF_GPIO_PIN_INPUT_DISCONNECT,
+                 NRF_GPIO_PIN_NOPULL,
+                 NRF_GPIO_PIN_H0H1,
+                 NRF_GPIO_PIN_NOSENSE);
+    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 20));
+
+    k_msleep(20);
+
     lsm_init_1920hz();
     uint8_t who = 0;
     if (lsm_read_regs(LSM_WHO_AM_I, &who, 1) == 0) {
