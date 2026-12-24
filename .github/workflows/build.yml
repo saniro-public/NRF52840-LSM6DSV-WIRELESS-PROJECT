@@ -52,6 +52,38 @@ jobs:
             python3 "${APP_ROOT}/scripts/bin2uf2.py" \
               "${OUT_DIR}/zephyr.bin" \
               "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.uf2" 0x1000 0xADA52840
+
+            # S140 v7 (0x27000) offset build for dongles with SoftDevice installed
+            west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+              -d "${APP_ROOT}/build_rx_27000" -- \
+              -DCONFIG_USE_DT_CODE_PARTITION=n \
+              -DCONFIG_FLASH_LOAD_OFFSET=0x27000 \
+              -DCONFIG_FLASH_LOAD_SIZE=0xb9000
+            if [ -f "${APP_ROOT}/build_rx_27000/holyiot_rx/zephyr/zephyr.bin" ]; then
+              OUT_DIR="${APP_ROOT}/build_rx_27000/holyiot_rx/zephyr"
+            else
+              OUT_DIR="${APP_ROOT}/build_rx_27000/zephyr"
+            fi
+            cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/holyiot-rx-sgb-ds4-0x27000.hex"
+            python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+              "${OUT_DIR}/zephyr.bin" \
+              "${APP_ROOT}/dist/holyiot-rx-sgb-ds4-0x27000.uf2" 0x27000 0xADA52840
+
+            # S140 v6 (0x26000) offset build for dongles with SoftDevice installed
+            west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+              -d "${APP_ROOT}/build_rx_26000" -- \
+              -DCONFIG_USE_DT_CODE_PARTITION=n \
+              -DCONFIG_FLASH_LOAD_OFFSET=0x26000 \
+              -DCONFIG_FLASH_LOAD_SIZE=0xba000
+            if [ -f "${APP_ROOT}/build_rx_26000/holyiot_rx/zephyr/zephyr.bin" ]; then
+              OUT_DIR="${APP_ROOT}/build_rx_26000/holyiot_rx/zephyr"
+            else
+              OUT_DIR="${APP_ROOT}/build_rx_26000/zephyr"
+            fi
+            cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/holyiot-rx-sgb-ds4-0x26000.hex"
+            python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+              "${OUT_DIR}/zephyr.bin" \
+              "${APP_ROOT}/dist/holyiot-rx-sgb-ds4-0x26000.uf2" 0x26000 0xADA52840
           '
 
       - name: Generate SHA256SUMS
