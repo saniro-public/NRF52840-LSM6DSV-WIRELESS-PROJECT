@@ -86,6 +86,28 @@ jobs:
               "${APP_ROOT}/dist/holyiot-rx-sgb-ds4-0x26000.uf2" 0x26000 0xADA52840
           '
 
+      - name: Generate Nordic DFU .zip packages
+        run: |
+          HOME=/root nrfutil install nrf5sdk-tools
+          HOME=/root nrfutil nrf5sdk-tools pkg generate \
+            --hw-version 52 \
+            --sd-req 0x00,0xFFFE \
+            --application-version 1 \
+            --application dist/holyiot-rx-sgb-ds4.hex \
+            dist/holyiot-rx-sgb-ds4-0x1000-dfu.zip
+          HOME=/root nrfutil nrf5sdk-tools pkg generate \
+            --hw-version 52 \
+            --sd-req 0xFFFE \
+            --application-version 1 \
+            --application dist/holyiot-rx-sgb-ds4-0x27000.hex \
+            dist/holyiot-rx-sgb-ds4-0x27000-dfu.zip
+          HOME=/root nrfutil nrf5sdk-tools pkg generate \
+            --hw-version 52 \
+            --sd-req 0xFFFE \
+            --application-version 1 \
+            --application dist/holyiot-rx-sgb-ds4-0x26000.hex \
+            dist/holyiot-rx-sgb-ds4-0x26000-dfu.zip
+
       - name: Generate SHA256SUMS
         run: |
           cd dist && sha256sum * > SHA256SUMS.txt
