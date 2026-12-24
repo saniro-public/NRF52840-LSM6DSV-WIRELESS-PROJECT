@@ -1,0 +1,58 @@
+name: Build SGB Wireless RF Firmware
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: nordicplayground/nrfconnect-sdk:v2.9-branch
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build SGB Transmitter (normal, inverted, handheld)
+        run: |
+          mkdir -p dist
+          for ORIENT in normal inverted handheld; do
+            west build -p always -b nrf52840dongle/nrf52840 sgb_tx \
+              -d build_tx_${ORIENT} -- -DSGB_ORIENTATION=${ORIENT}
+            if [ -f "build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
+              OUT_DIR="build_tx_${ORIENT}/sgb_tx/zephyr"
+            else
+              OUT_DIR="build_tx_${ORIENT}/zephyr"
+            fi
+            cp "${OUT_DIR}/zephyr.hex" dist/sgb-tx-${ORIENT}.hex
+            python3 scripts/bin2uf2.py \
+              "${OUT_DIR}/zephyr.bin" \
+              dist/sgb-tx-${ORIENT}-slimeuf2.uf2 0x1000 0x239a00b3
+            python3 scripts/bin2uf2.py \
+              "${OUT_DIR}/zephyr.bin" \
+              dist/sgb-tx-${ORIENT}-adauf2.uf2 0x1000 0xADA52840
+          done
+
+      - name: Build Holyiot nRF52840 Receiver
+        run: |
+          west build -p always -b nrf52840dongle/nrf52840 holyiot_rx -d build_rx
+          if [ -f "build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
+            OUT_DIR="build_rx/holyiot_rx/zephyr"
+          else
+            OUT_DIR="build_rx/zephyr"
+          fi
+          cp "${OUT_DIR}/zephyr.hex" dist/holyiot-rx-sgb-ds4.hex
+          python3 scripts/bin2uf2.py \
+            "${OUT_DIR}/zephyr.bin" \
+            dist/holyiot-rx-sgb-ds4.uf2 0x1000 0xADA52840
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist && sha256sum * > SHA256SUMS.txt
+
+      - name: Upload Firmware Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgb-wireless-rf-firmware
+          path: dist/

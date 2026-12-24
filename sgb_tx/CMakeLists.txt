@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20.0)
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+project(sgb_tx)
+
+set(SGB_ORIENTATION "normal" CACHE STRING "Axis orientation: normal, inverted, handheld")
+if(SGB_ORIENTATION STREQUAL "inverted")
+  target_compile_definitions(app PRIVATE SGB_ORIENT_INVERTED=1)
+elseif(SGB_ORIENTATION STREQUAL "handheld")
+  target_compile_definitions(app PRIVATE SGB_ORIENT_HANDHELD=1)
+else()
+  target_compile_definitions(app PRIVATE SGB_ORIENT_NORMAL=1)
+endif()
+
+target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+target_sources(app PRIVATE src/main.c)

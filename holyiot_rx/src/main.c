@@ -1,0 +1,227 @@
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/uart.h>
+#include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/clock_control/nrf_clock_control.h>
+#include <zephyr/usb/usb_device.h>
+#include <zephyr/usb/class/usb_hid.h>
+#include <zephyr/sys/reboot.h>
+#include <hal/nrf_power.h>
+#include <esb.h>
+#include <string.h>
+#include "sgb_rf_protocol.h"
+
+/* Exact 47-byte DS4 HID Report Descriptor from fix35 */
+static const uint8_t ds4_report_desc[] = {
+    0x05, 0x01,       /* Usage Page (Generic Desktop) */
+    0x09, 0x05,       /* Usage (Game Pad) */
+    0xA1, 0x01,       /* Collection (Application) */
+    0x85, 0x01,       /*   Report ID (1) */
+    0x06, 0x00, 0xFF, /*   Usage Page (Vendor Defined 0xFF00) */
+    0x09, 0x01,       /*   Usage (0x01) */
+    0x15, 0x00,       /*   Logical Minimum (0) */
+    0x26, 0xFF, 0x00, /*   Logical Maximum (255) */
+    0x75, 0x08,       /*   Report Size (8) */
+    0x95, 0x3F,       /*   Report Count (63) */
+    0x81, 0x02,       /*   Input (Data,Var,Abs) */
+    0x85, 0x02,       /*   Report ID (2) */
+    0x09, 0x02,       /*   Usage (0x02) */
+    0x95, 0x2F,       /*   Report Count (47) */
+    0x91, 0x02,       /*   Output (Data,Var,Abs) */
+    0x85, 0x05,       /*   Report ID (5) */
+    0x09, 0x03,       /*   Usage (0x03) */
+    0x95, 0x29,       /*   Report Count (41) */
+    0xB1, 0x02,       /*   Feature (Data,Var,Abs) */
+    0x85, 0x09,       /*   Report ID (9) */
+    0x09, 0x04,       /*   Usage (0x04) */
+    0x95, 0x10,       /*   Report Count (16) */
+    0xB1, 0x02,       /*   Feature (Data,Var,Abs) */
+    0xC0              /* End Collection */
+};
+
+static struct k_spinlock imu_lock;
+static struct sgb_rf_packet latest_pkt;
+static K_SEM_DEFINE(ep_ready_sem, 1, 1);
+
+static void hid_int_in_ready(const struct device *dev)
+{
+    ARG_UNUSED(dev);
+    k_sem_give(&ep_ready_sem);
+}
+
+static const struct hid_ops ds4_hid_ops = {
+    .int_in_ready = hid_int_in_ready,
+};
+
+static int clocks_start(void)
+{
+    int err;
+    int res;
+    struct onoff_manager *clk_mgr;
+    struct onoff_client clk_cli;
+
+    clk_mgr = z_nrf_clock_control_get_onoff(CLOCK_CONTROL_NRF_SUBSYS_HF);
+    if (!clk_mgr) {
+        return -ENXIO;
+    }
+    sys_notify_init_spinwait(&clk_cli.notify);
+    err = onoff_request(clk_mgr, &clk_cli);
+    if (err < 0) {
+        return err;
+    }
+    do {
+        err = sys_notify_fetch_result(&clk_cli.notify, &res);
+        if (!err && res) {
+            return res;
+        }
+    } while (err);
+    return 0;
+}
+
+static void esb_event_handler(struct esb_evt const *event)
+{
+    struct esb_payload rx_payload;
+    if (event->evt_id == ESB_EVENT_RX_RECEIVED) {
+        while (esb_read_rx_payload(&rx_payload) == 0) {
+            if (rx_payload.length == sizeof(struct sgb_rf_packet) &&
+                rx_payload.data[0] == SGB_RF_MAGIC) {
+                k_spinlock_key_t key = k_spin_lock(&imu_lock);
+                memcpy(&latest_pkt, rx_payload.data, sizeof(latest_pkt));
+                k_spin_unlock(&imu_lock, key);
+            }
+        }
+    }
+}
+
+static int rf_init_rx(void)
+{
+    uint8_t base_addr_0[4] = SGB_RF_BASE_ADDR_0;
+    uint8_t base_addr_1[4] = SGB_RF_BASE_ADDR_1;
+    uint8_t addr_prefix[8] = SGB_RF_PREFIXES;
+
+    struct esb_config cfg = ESB_DEFAULT_CONFIG;
+    cfg.protocol = ESB_PROTOCOL_ESB_DPL;
+    cfg.bitrate = ESB_BITRATE_2MBPS;
+    cfg.mode = ESB_MODE_PRX;
+    cfg.event_handler = esb_event_handler;
+    cfg.selective_auto_ack = true;
+
+    int err = esb_init(&cfg);
+    if (err) {
+        return err;
+    }
+    err = esb_set_rf_channel(SGB_RF_CHANNEL);
+    if (err) {
+        return err;
+    }
+    err = esb_set_base_address_0(base_addr_0);
+    if (err) {
+        return err;
+    }
+    err = esb_set_base_address_1(base_addr_1);
+    if (err) {
+        return err;
+    }
+    err = esb_set_prefixes(addr_prefix, 8);
+    if (err) {
+        return err;
+    }
+    return esb_start_rx();
+}
+
+static void cdc_dfu_thread(void *p1, void *p2, void *p3)
+{
+    ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
+    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
+    if (!device_is_ready(uart)) {
+        return;
+    }
+    char buf[16];
+    int idx = 0;
+    while (1) {
+        unsigned char c;
+        if (uart_poll_in(uart, &c) == 0) {
+            if (c == '\r' || c == '\n') {
+                buf[idx] = '\0';
+                if (strcmp(buf, "dfu") == 0) {
+                    nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
+                    sys_reboot(SYS_REBOOT_COLD);
+                }
+                idx = 0;
+            } else if (idx < (int)sizeof(buf) - 1) {
+                buf[idx++] = (char)c;
+            }
+        } else {
+            k_msleep(20);
+        }
+    }
+}
+
+K_THREAD_DEFINE(cdc_dfu_tid, 1024, cdc_dfu_thread, NULL, NULL, NULL, 7, 0, 0);
+
+int main(void)
+{
+    clocks_start();
+
+    const struct device *hid_dev = device_get_binding("HID_0");
+    if (!hid_dev) {
+        return -ENODEV;
+    }
+    usb_hid_register_device(hid_dev, ds4_report_desc, sizeof(ds4_report_desc), &ds4_hid_ops);
+    usb_hid_init(hid_dev);
+    usb_enable(NULL);
+
+    rf_init_rx();
+
+    uint8_t report[64];
+    uint8_t counter = 0;
+
+    while (1) {
+        /* Wait for USB IN endpoint completion (1000 Hz hardware SOF sync!) */
+        k_sem_take(&ep_ready_sem, K_MSEC(5));
+
+        struct sgb_rf_packet snap;
+        k_spinlock_key_t key = k_spin_lock(&imu_lock);
+        snap = latest_pkt;
+        k_spin_unlock(&imu_lock, key);
+
+        memset(report, 0, sizeof(report));
+        report[0] = 0x01;       /* DS4 Input Report ID */
+        report[1] = 0x80;       /* LX center */
+        report[2] = 0x80;       /* LY center */
+        report[3] = 0x80;       /* RX center */
+        report[4] = 0x80;       /* RY center */
+        report[5] = 0x08;       /* D-pad neutral */
+        report[7] = counter++;  /* Rolling counter */
+
+        /* 16-bit DS4 timestamp (5.33 us ticks -> 187.5 ticks/ms) */
+        uint16_t ts = (uint16_t)((k_uptime_get_32() * 188U) & 0xFFFFU);
+        report[10] = (uint8_t)(ts & 0xFF);
+        report[11] = (uint8_t)((ts >> 8) & 0xFF);
+
+        /* DS4 Gyro: Pitch [13..14], Yaw [15..16], Roll [17..18] */
+        report[13] = (uint8_t)(snap.gx & 0xFF);
+        report[14] = (uint8_t)((snap.gx >> 8) & 0xFF);
+        report[15] = (uint8_t)(snap.gy & 0xFF);
+        report[16] = (uint8_t)((snap.gy >> 8) & 0xFF);
+        report[17] = (uint8_t)(snap.gz & 0xFF);
+        report[18] = (uint8_t)((snap.gz >> 8) & 0xFF);
+
+        /* DS4 Accel: X [19..20], Y [21..22], Z [23..24] */
+        report[19] = (uint8_t)(snap.ax & 0xFF);
+        report[20] = (uint8_t)((snap.ax >> 8) & 0xFF);
+        report[21] = (uint8_t)(snap.ay & 0xFF);
+        report[22] = (uint8_t)((snap.ay >> 8) & 0xFF);
+        report[23] = (uint8_t)(snap.az & 0xFF);
+        report[24] = (uint8_t)((snap.az >> 8) & 0xFF);
+
+        report[30] = 0x1B;      /* USB connected + full battery */
+
+        int err = hid_int_ep_write(hid_dev, report, sizeof(report), NULL);
+        if (err != 0) {
+            k_msleep(1);
+            k_sem_give(&ep_ready_sem);
+        }
+    }
+    return 0;
+}
