@@ -6,8 +6,10 @@
 #include <zephyr/usb/usb_device.h>
 #include <zephyr/usb/class/usb_hid.h>
 #include <zephyr/sys/reboot.h>
+#include <hal/nrf_gpio.h>
 #include <hal/nrf_power.h>
 #include <esb.h>
+#include <stdio.h>
 #include <string.h>
 #include "sgb_rf_protocol.h"
 
@@ -41,6 +43,7 @@ static const uint8_t ds4_report_desc[] = {
 
 static struct k_spinlock imu_lock;
 static struct sgb_rf_packet latest_pkt;
+static volatile uint32_t rx_pkt_count = 0;
 static K_SEM_DEFINE(ep_ready_sem, 1, 1);
 
 static void hid_int_in_ready(const struct device *dev)
@@ -88,6 +91,10 @@ static void sgb_esb_event_handler(struct esb_evt const *event)
                 k_spinlock_key_t key = k_spin_lock(&imu_lock);
                 memcpy(&latest_pkt, rx_payload.data, sizeof(latest_pkt));
                 k_spin_unlock(&imu_lock, key);
+                rx_pkt_count++;
+                if ((rx_pkt_count & 0x3F) == 0) {
+                    nrf_gpio_pin_toggle(NRF_GPIO_PIN_MAP(0, 6));
+                }
             }
         }
     }
@@ -146,6 +153,22 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                 if (strcmp(buf, "dfu") == 0) {
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
+                } else if (strcmp(buf, "status") == 0) {
+                    struct sgb_rf_packet snap;
+                    uint32_t count;
+                    k_spinlock_key_t key = k_spin_lock(&imu_lock);
+                    snap = latest_pkt;
+                    count = rx_pkt_count;
+                    k_spin_unlock(&imu_lock, key);
+                    char msg[128];
+                    int len = snprintf(msg, sizeof(msg),
+                        "rx=%u g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
+                        (unsigned int)count,
+                        snap.gx, snap.gy, snap.gz,
+                        snap.ax, snap.ay, snap.az);
+                    for (int i = 0; i < len; i++) {
+                        uart_poll_out(uart, (unsigned char)msg[i]);
+                    }
                 }
                 idx = 0;
             } else if (idx < (int)sizeof(buf) - 1) {
@@ -170,6 +193,16 @@ int main(void)
     usb_hid_register_device(hid_dev, ds4_report_desc, sizeof(ds4_report_desc), &ds4_hid_ops);
     usb_hid_init(hid_dev);
     usb_enable(NULL);
+
+    /* Enable Holyiot-21017 RFX2401C/SKY66112 FEM in RX LNA mode (CRX=P0.22 HIGH, CTX=P0.24 LOW) */
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 24));
+    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 24));
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 22));
+    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 22));
+
+    /* Green LED (P0.06, active-low): OFF until packets arrive, toggles on RX */
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 6));
+    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 6));
 
     rf_init_rx();
 
