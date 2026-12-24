@@ -18,17 +18,16 @@ jobs:
 
       - name: Build SGB Transmitter and Holyiot Receiver
         run: |
-          APP_ROOT="${GITHUB_WORKSPACE}"
+          export APP_ROOT="${GITHUB_WORKSPACE}"
           mkdir -p "${APP_ROOT}/dist"
 
-          # GitHub Actions overrides container ENTRYPOINT, so load the NCS toolchain env explicitly.
-          if command -v nrfutil >/dev/null 2>&1; then
-            if ENV_SCRIPT="$(nrfutil toolchain-manager env --as-script sh 2>/dev/null)" && [ -n "${ENV_SCRIPT}" ]; then
-              eval "${ENV_SCRIPT}"
-            fi
-          fi
+          # GitHub Actions overrides container ENTRYPOINT and sets HOME=/github/home,
+          # while the pre-installed NCS toolchain lives under /root/ncs.
+          HOME=/root nrfutil toolchain-manager list || true
+          ls -la /workdir /root/ncs || true
 
-          run_build() {
+          HOME=/root nrfutil toolchain-manager launch --shell /bin/bash -- -c '
+            set -e
             cd /workdir
             for ORIENT in normal inverted handheld; do
               west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
@@ -58,45 +57,7 @@ jobs:
             python3 "${APP_ROOT}/scripts/bin2uf2.py" \
               "${OUT_DIR}/zephyr.bin" \
               "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.uf2" 0x1000 0xADA52840
-          }
-
-          if command -v west >/dev/null 2>&1; then
-            run_build
-          else
-            export APP_ROOT
-            nrfutil toolchain-manager launch --shell /bin/bash -- -c '
-              set -e
-              cd /workdir
-              for ORIENT in normal inverted handheld; do
-                west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
-                  -d "${APP_ROOT}/build_tx_${ORIENT}" -- -DSGB_ORIENTATION=${ORIENT}
-                if [ -f "${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
-                  OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr"
-                else
-                  OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/zephyr"
-                fi
-                cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/sgb-tx-${ORIENT}.hex"
-                python3 "${APP_ROOT}/scripts/bin2uf2.py" \
-                  "${OUT_DIR}/zephyr.bin" \
-                  "${APP_ROOT}/dist/sgb-tx-${ORIENT}-slimeuf2.uf2" 0x1000 0x239a00b3
-                python3 "${APP_ROOT}/scripts/bin2uf2.py" \
-                  "${OUT_DIR}/zephyr.bin" \
-                  "${APP_ROOT}/dist/sgb-tx-${ORIENT}-adauf2.uf2" 0x1000 0xADA52840
-              done
-
-              west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
-                -d "${APP_ROOT}/build_rx"
-              if [ -f "${APP_ROOT}/build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
-                OUT_DIR="${APP_ROOT}/build_rx/holyiot_rx/zephyr"
-              else
-                OUT_DIR="${APP_ROOT}/build_rx/zephyr"
-              fi
-              cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.hex"
-              python3 "${APP_ROOT}/scripts/bin2uf2.py" \
-                "${OUT_DIR}/zephyr.bin" \
-                "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.uf2" 0x1000 0xADA52840
-            '
-          fi
+          '
 
       - name: Generate SHA256SUMS
         run: |
