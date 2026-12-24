@@ -8,48 +8,113 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     container:
       image: nordicplayground/nrfconnect-sdk:v2.9-branch
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build SGB Transmitter (normal, inverted, handheld)
+      - name: Build SGB Transmitter and Holyiot Receiver
         run: |
-          mkdir -p dist
-          for ORIENT in normal inverted handheld; do
-            west build -p always -b nrf52840dongle/nrf52840 sgb_tx \
-              -d build_tx_${ORIENT} -- -DSGB_ORIENTATION=${ORIENT}
-            if [ -f "build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
-              OUT_DIR="build_tx_${ORIENT}/sgb_tx/zephyr"
-            else
-              OUT_DIR="build_tx_${ORIENT}/zephyr"
-            fi
-            cp "${OUT_DIR}/zephyr.hex" dist/sgb-tx-${ORIENT}.hex
-            python3 scripts/bin2uf2.py \
-              "${OUT_DIR}/zephyr.bin" \
-              dist/sgb-tx-${ORIENT}-slimeuf2.uf2 0x1000 0x239a00b3
-            python3 scripts/bin2uf2.py \
-              "${OUT_DIR}/zephyr.bin" \
-              dist/sgb-tx-${ORIENT}-adauf2.uf2 0x1000 0xADA52840
-          done
+          APP_ROOT="${GITHUB_WORKSPACE}"
+          mkdir -p "${APP_ROOT}/dist"
 
-      - name: Build Holyiot nRF52840 Receiver
-        run: |
-          west build -p always -b nrf52840dongle/nrf52840 holyiot_rx -d build_rx
-          if [ -f "build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
-            OUT_DIR="build_rx/holyiot_rx/zephyr"
-          else
-            OUT_DIR="build_rx/zephyr"
+          # GitHub Actions overrides container ENTRYPOINT, so load the NCS toolchain env explicitly.
+          if command -v nrfutil >/dev/null 2>&1; then
+            if ENV_SCRIPT="$(nrfutil toolchain-manager env --as-script sh 2>/dev/null)" && [ -n "${ENV_SCRIPT}" ]; then
+              eval "${ENV_SCRIPT}"
+            fi
           fi
-          cp "${OUT_DIR}/zephyr.hex" dist/holyiot-rx-sgb-ds4.hex
-          python3 scripts/bin2uf2.py \
-            "${OUT_DIR}/zephyr.bin" \
-            dist/holyiot-rx-sgb-ds4.uf2 0x1000 0xADA52840
+
+          run_build() {
+            cd /workdir
+            for ORIENT in normal inverted handheld; do
+              west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
+                -d "${APP_ROOT}/build_tx_${ORIENT}" -- -DSGB_ORIENTATION=${ORIENT}
+              if [ -f "${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
+                OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr"
+              else
+                OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/zephyr"
+              fi
+              cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/sgb-tx-${ORIENT}.hex"
+              python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+                "${OUT_DIR}/zephyr.bin" \
+                "${APP_ROOT}/dist/sgb-tx-${ORIENT}-slimeuf2.uf2" 0x1000 0x239a00b3
+              python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+                "${OUT_DIR}/zephyr.bin" \
+                "${APP_ROOT}/dist/sgb-tx-${ORIENT}-adauf2.uf2" 0x1000 0xADA52840
+            done
+
+            west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+              -d "${APP_ROOT}/build_rx"
+            if [ -f "${APP_ROOT}/build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
+              OUT_DIR="${APP_ROOT}/build_rx/holyiot_rx/zephyr"
+            else
+              OUT_DIR="${APP_ROOT}/build_rx/zephyr"
+            fi
+            cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.hex"
+            python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+              "${OUT_DIR}/zephyr.bin" \
+              "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.uf2" 0x1000 0xADA52840
+          }
+
+          if command -v west >/dev/null 2>&1; then
+            run_build
+          else
+            export APP_ROOT
+            nrfutil toolchain-manager launch --shell /bin/bash -- -c '
+              set -e
+              cd /workdir
+              for ORIENT in normal inverted handheld; do
+                west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
+                  -d "${APP_ROOT}/build_tx_${ORIENT}" -- -DSGB_ORIENTATION=${ORIENT}
+                if [ -f "${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
+                  OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr"
+                else
+                  OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/zephyr"
+                fi
+                cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/sgb-tx-${ORIENT}.hex"
+                python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+                  "${OUT_DIR}/zephyr.bin" \
+                  "${APP_ROOT}/dist/sgb-tx-${ORIENT}-slimeuf2.uf2" 0x1000 0x239a00b3
+                python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+                  "${OUT_DIR}/zephyr.bin" \
+                  "${APP_ROOT}/dist/sgb-tx-${ORIENT}-adauf2.uf2" 0x1000 0xADA52840
+              done
+
+              west build -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+                -d "${APP_ROOT}/build_rx"
+              if [ -f "${APP_ROOT}/build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
+                OUT_DIR="${APP_ROOT}/build_rx/holyiot_rx/zephyr"
+              else
+                OUT_DIR="${APP_ROOT}/build_rx/zephyr"
+              fi
+              cp "${OUT_DIR}/zephyr.hex" "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.hex"
+              python3 "${APP_ROOT}/scripts/bin2uf2.py" \
+                "${OUT_DIR}/zephyr.bin" \
+                "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.uf2" 0x1000 0xADA52840
+            '
+          fi
 
       - name: Generate SHA256SUMS
         run: |
           cd dist && sha256sum * > SHA256SUMS.txt
+
+      - name: Publish firmwares to Test/
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          mkdir -p Test
+          rm -f Test/*
+          cp dist/* Test/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Test/
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Test/ firmwares from CI [skip ci]"
+            git push origin HEAD:main
+          fi
 
       - name: Upload Firmware Artifacts
         uses: actions/upload-artifact@v4

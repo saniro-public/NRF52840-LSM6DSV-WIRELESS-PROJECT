@@ -214,7 +214,8 @@ int main(void)
         .flags = 1,
     };
 
-    int64_t next_us = k_cyc_to_us_floor64(k_cycle_get_32());
+    const uint32_t period_cyc = k_us_to_cyc_near32(1000);
+    uint32_t next_cyc = k_cycle_get_32();
     uint8_t seq = 0;
 
     while (1) {
@@ -268,8 +269,14 @@ int main(void)
         }
 
         /* Exact 1000 Hz (1000 us) transmit cadence */
-        next_us += 1000;
-        k_usleep(950);
+        next_cyc += period_cyc;
+        int32_t rem_cyc = (int32_t)(next_cyc - k_cycle_get_32());
+        if (rem_cyc > 0) {
+            k_usleep(k_cyc_to_us_floor32((uint32_t)rem_cyc));
+        } else if (rem_cyc < -(int32_t)(period_cyc * 5)) {
+            /* Resync if significantly delayed */
+            next_cyc = k_cycle_get_32();
+        }
     }
     return 0;
 }
