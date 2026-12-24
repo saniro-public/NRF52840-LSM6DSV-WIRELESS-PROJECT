@@ -8,8 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     container:
       image: nordicplayground/nrfconnect-sdk:v2.9-branch
     steps:
@@ -63,22 +61,38 @@ jobs:
         run: |
           cd dist && sha256sum * > SHA256SUMS.txt
 
-      - name: Publish firmwares to Test/
-        run: |
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          mkdir -p Test
-          rm -f Test/*
-          cp dist/* Test/
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Test/
-          if ! git diff --cached --quiet; then
-            git commit -m "Update Test/ firmwares from CI [skip ci]"
-            git push origin HEAD:main
-          fi
-
       - name: Upload Firmware Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: sgb-wireless-rf-firmware
           path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clear old Test/ directory
+        run: |
+          rm -rf Test
+          mkdir -p Test
+
+      - name: Download Firmware Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sgb-wireless-rf-firmware
+          path: Test/
+
+      - name: Publish firmwares to Test/
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A Test/
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Test/ firmwares from CI [skip ci]"
+            git push origin HEAD:main
+          fi
