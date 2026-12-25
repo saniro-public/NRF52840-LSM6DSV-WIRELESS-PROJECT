@@ -178,14 +178,16 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
                 } else if (strcmp(buf, "status") == 0) {
-                    char msg[96];
+                    char msg[128];
                     int len = snprintf(msg, sizeof(msg),
-                        "tx=%u ok=%u fail=%u rf=%d err=%d who=0x%02x\r\n",
+                        "tx=%u ok=%u fail=%u rf=%d err=%d clk=0x%x ch=%u who=0x%02x\r\n",
                         (unsigned int)tx_pkt_count,
                         (unsigned int)tx_ok_count,
                         (unsigned int)tx_fail_count,
                         (int)rf_init_err,
                         (int)last_tx_err,
+                        (unsigned int)NRF_CLOCK->HFCLKSTAT,
+                        (unsigned int)NRF_RADIO->FREQUENCY,
                         (unsigned int)lsm_who_am_i);
                     for (int i = 0; i < len; i++) {
                         uart_poll_out(uart, (unsigned char)msg[i]);

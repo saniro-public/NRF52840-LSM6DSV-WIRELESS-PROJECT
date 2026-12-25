@@ -167,12 +167,15 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     snap = latest_pkt;
                     count = rx_pkt_count;
                     k_spin_unlock(&imu_lock, key);
-                    char msg[128];
+                    char msg[160];
                     int len = snprintf(msg, sizeof(msg),
-                        "rx=%u any=%u rf=%d g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
+                        "rx=%u any=%u rf=%d clk=0x%x rad=%u ch=%u g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
                         (unsigned int)count,
                         (unsigned int)rx_any_count,
                         (int)rf_init_err,
+                        (unsigned int)NRF_CLOCK->HFCLKSTAT,
+                        (unsigned int)NRF_RADIO->STATE,
+                        (unsigned int)NRF_RADIO->FREQUENCY,
                         snap.gx, snap.gy, snap.gz,
                         snap.ax, snap.ay, snap.az);
                     for (int i = 0; i < len; i++) {
