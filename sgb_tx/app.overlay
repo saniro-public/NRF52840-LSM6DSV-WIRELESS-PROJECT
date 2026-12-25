@@ -33,3 +33,11 @@
 };
 
 /* nrf52840dongle/nrf52840 already defines cdc_acm_uart under &zephyr_udc0. */
+/* Use LDO mode so ProMicro/SuperMini clones without a DCDC inductor radiate full RF power. */
+&reg0 {
+    status = "disabled";
+};
+
+&reg1 {
+    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+};
