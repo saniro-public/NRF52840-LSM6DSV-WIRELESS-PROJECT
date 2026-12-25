@@ -44,6 +44,7 @@ static const uint8_t ds4_report_desc[] = {
 static struct k_spinlock imu_lock;
 static struct sgb_rf_packet latest_pkt;
 static volatile uint32_t rx_pkt_count = 0;
+static volatile int rf_init_err = 0;
 static K_SEM_DEFINE(ep_ready_sem, 1, 1);
 
 static void hid_int_in_ready(const struct device *dev)
@@ -166,8 +167,9 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     k_spin_unlock(&imu_lock, key);
                     char msg[128];
                     int len = snprintf(msg, sizeof(msg),
-                        "rx=%u g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
+                        "rx=%u rf=%d g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
                         (unsigned int)count,
+                        (int)rf_init_err,
                         snap.gx, snap.gy, snap.gz,
                         snap.ax, snap.ay, snap.az);
                     for (int i = 0; i < len; i++) {
@@ -208,7 +210,7 @@ int main(void)
     nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 6));
     nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 6));
 
-    rf_init_rx();
+    rf_init_err = rf_init_rx();
 
     uint8_t report[64];
     uint8_t counter = 0;

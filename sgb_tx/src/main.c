@@ -98,9 +98,18 @@ static int clocks_start(void)
     return 0;
 }
 
+static volatile int rf_init_err = 0;
+static volatile int last_tx_err = 0;
+static volatile uint32_t tx_ok_count = 0;
+static volatile uint32_t tx_fail_count = 0;
+
 static void sgb_esb_event_handler(struct esb_evt const *event)
 {
-    ARG_UNUSED(event);
+    if (event->evt_id == ESB_EVENT_TX_SUCCESS) {
+        tx_ok_count++;
+    } else if (event->evt_id == ESB_EVENT_TX_FAILED) {
+        tx_fail_count++;
+    }
 }
 
 static int rf_init(void)
@@ -169,10 +178,14 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
                 } else if (strcmp(buf, "status") == 0) {
-                    char msg[64];
+                    char msg[96];
                     int len = snprintf(msg, sizeof(msg),
-                        "tx=%u who=0x%02x\r\n",
+                        "tx=%u ok=%u fail=%u rf=%d err=%d who=0x%02x\r\n",
                         (unsigned int)tx_pkt_count,
+                        (unsigned int)tx_ok_count,
+                        (unsigned int)tx_fail_count,
+                        (int)rf_init_err,
+                        (int)last_tx_err,
                         (unsigned int)lsm_who_am_i);
                     for (int i = 0; i < len; i++) {
                         uart_poll_out(uart, (unsigned char)msg[i]);
@@ -203,7 +216,10 @@ int main(void)
         return -ENODEV;
     }
 
-    /* Power on ProMicro StackedSPI LSM6DSV rails (VCC=P0.17 HIGH, GND=P0.20 LOW, high-drive) */
+    /* Power on ProMicro/SuperMini EXT_VCC (P0.13 HIGH) and StackedSPI LSM6DSV rails (VCC=P0.17 HIGH, GND=P0.20 LOW, high-drive) */
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 13));
+    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 13));
+
     nrf_gpio_cfg(NRF_GPIO_PIN_MAP(0, 17),
                  NRF_GPIO_PIN_DIR_OUTPUT,
                  NRF_GPIO_PIN_INPUT_DISCONNECT,
@@ -227,7 +243,7 @@ int main(void)
     if (lsm_read_regs(LSM_WHO_AM_I, &who, 1) == 0) {
         lsm_who_am_i = who;
     }
-    rf_init();
+    rf_init_err = rf_init();
 
     /* 400 ms stationary gyro ZRO auto-calibration at boot */
     int32_t zro_sum[3] = {0, 0, 0};
@@ -309,8 +325,12 @@ int main(void)
 #endif
             pkt.seq = seq++;
             memcpy(tx_payload.data, &pkt, sizeof(pkt));
-            esb_flush_tx();
-            esb_write_payload(&tx_payload);
+            int tx_err = esb_write_payload(&tx_payload);
+            if (tx_err == -ENOBUFS) {
+                esb_flush_tx();
+                tx_err = esb_write_payload(&tx_payload);
+            }
+            last_tx_err = tx_err;
             tx_pkt_count++;
             if ((tx_pkt_count & 0xFF) == 0) {
                 nrf_gpio_pin_toggle(NRF_GPIO_PIN_MAP(0, 15));
