@@ -114,7 +114,7 @@ static int rf_init_rx(void)
     cfg.bitrate = ESB_BITRATE_2MBPS;
     cfg.mode = ESB_MODE_PRX;
     cfg.event_handler = sgb_esb_event_handler;
-    cfg.selective_auto_ack = false;
+    cfg.selective_auto_ack = true;
 
     int err = esb_init(&cfg);
     if (err) {
