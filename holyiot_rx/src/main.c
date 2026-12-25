@@ -215,6 +215,12 @@ int main(void)
 
     rf_init_err = rf_init_rx();
 
+    /* Drive Holyiot-21017 RFX2401C FEM in RX LNA mode (CRX=P0.22 HIGH, CTX=P0.24 LOW) after ESB init */
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 24));
+    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 24));
+    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 22));
+    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 22));
+
     uint8_t report[64];
     uint8_t counter = 0;
 
