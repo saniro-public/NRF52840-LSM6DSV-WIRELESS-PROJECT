@@ -152,11 +152,15 @@ static inline int16_t clamp_i16(int32_t v)
     return (int16_t)v;
 }
 
+static volatile int16_t saadc_sample = 0;
+
 static int32_t read_vddh_mv(void)
 {
-    int16_t sample = 0;
+    saadc_sample = 0;
 
     NRF_SAADC->RESOLUTION = SAADC_RESOLUTION_VAL_12bit << SAADC_RESOLUTION_VAL_Pos;
+    NRF_SAADC->OVERSAMPLE = 0;
+    NRF_SAADC->SAMPLERATE = 0;
     NRF_SAADC->CH[0].PSELP = SAADC_CH_PSELP_PSELP_VDDHDIV5;
     NRF_SAADC->CH[0].PSELN = SAADC_CH_PSELN_PSELN_NC;
     NRF_SAADC->CH[0].CONFIG =
@@ -166,7 +170,7 @@ static int32_t read_vddh_mv(void)
         (SAADC_CH_CONFIG_REFSEL_Internal << SAADC_CH_CONFIG_REFSEL_Pos) |
         (SAADC_CH_CONFIG_TACQ_10us << SAADC_CH_CONFIG_TACQ_Pos) |
         (SAADC_CH_CONFIG_MODE_SE << SAADC_CH_CONFIG_MODE_Pos);
-    NRF_SAADC->RESULT.PTR = (uint32_t)&sample;
+    NRF_SAADC->RESULT.PTR = (uint32_t)&saadc_sample;
     NRF_SAADC->RESULT.MAXCNT = 1;
     NRF_SAADC->ENABLE = 1;
 
@@ -187,11 +191,12 @@ static int32_t read_vddh_mv(void)
 
     NRF_SAADC->ENABLE = 0;
 
-    if (sample < 0) {
-        sample = 0;
+    int32_t raw = saadc_sample;
+    if (raw < 0) {
+        raw = 0;
     }
     /* 12-bit, Gain 1/2, Ref 0.6V -> 1.2V FS on VDDH/5 -> 6000mV FS across 4096 counts */
-    return ((int32_t)sample * 6000) / 4096;
+    return (raw * 6000) / 4096;
 }
 
 static int battery_mv_to_pct(int32_t mv)
