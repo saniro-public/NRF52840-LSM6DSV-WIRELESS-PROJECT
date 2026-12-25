@@ -152,10 +152,59 @@ static inline int16_t clamp_i16(int32_t v)
     return (int16_t)v;
 }
 
+static int32_t read_vddh_mv(void)
+{
+    int16_t sample = 0;
+
+    NRF_SAADC->RESOLUTION = SAADC_RESOLUTION_VAL_12bit << SAADC_RESOLUTION_VAL_Pos;
+    NRF_SAADC->CH[0].PSELP = SAADC_CH_PSELP_PSELP_VDDHDIV5;
+    NRF_SAADC->CH[0].PSELN = SAADC_CH_PSELN_PSELN_NC;
+    NRF_SAADC->CH[0].CONFIG =
+        (SAADC_CH_CONFIG_RESP_Bypass << SAADC_CH_CONFIG_RESP_Pos) |
+        (SAADC_CH_CONFIG_RESN_Bypass << SAADC_CH_CONFIG_RESN_Pos) |
+        (SAADC_CH_CONFIG_GAIN_Gain1_2 << SAADC_CH_CONFIG_GAIN_Pos) |
+        (SAADC_CH_CONFIG_REFSEL_Internal << SAADC_CH_CONFIG_REFSEL_Pos) |
+        (SAADC_CH_CONFIG_TACQ_10us << SAADC_CH_CONFIG_TACQ_Pos) |
+        (SAADC_CH_CONFIG_MODE_SE << SAADC_CH_CONFIG_MODE_Pos);
+    NRF_SAADC->RESULT.PTR = (uint32_t)&sample;
+    NRF_SAADC->RESULT.MAXCNT = 1;
+    NRF_SAADC->ENABLE = 1;
+
+    NRF_SAADC->EVENTS_STARTED = 0;
+    NRF_SAADC->TASKS_START = 1;
+    while (!NRF_SAADC->EVENTS_STARTED) {
+    }
+
+    NRF_SAADC->EVENTS_END = 0;
+    NRF_SAADC->TASKS_SAMPLE = 1;
+    while (!NRF_SAADC->EVENTS_END) {
+    }
+
+    NRF_SAADC->EVENTS_STOPPED = 0;
+    NRF_SAADC->TASKS_STOP = 1;
+    while (!NRF_SAADC->EVENTS_STOPPED) {
+    }
+
+    NRF_SAADC->ENABLE = 0;
+
+    if (sample < 0) {
+        sample = 0;
+    }
+    /* 12-bit, Gain 1/2, Ref 0.6V -> 1.2V FS on VDDH/5 -> 6000mV FS across 4096 counts */
+    return ((int32_t)sample * 6000) / 4096;
+}
+
+static int battery_mv_to_pct(int32_t mv)
+{
+    if (mv <= 3300) return 0;
+    if (mv >= 4200) return 100;
+    return (int)(((mv - 3300) * 100) / 900);
+}
+
 static volatile uint32_t tx_pkt_count = 0;
 static volatile uint8_t lsm_who_am_i = 0;
 
-/* Optional USB CDC 'dfu'/'status' listener thread so tracker can enter UF2 or report status via PuTTY */
+/* Optional USB CDC 'dfu'/'status'/'bat' listener thread */
 static void cdc_dfu_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
@@ -177,10 +226,22 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                 if (strcmp(buf, "dfu") == 0) {
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
-                } else if (strcmp(buf, "status") == 0) {
-                    char msg[128];
+                } else if (strcmp(buf, "bat") == 0) {
+                    int32_t bat_mv = read_vddh_mv();
+                    int bat_pct = battery_mv_to_pct(bat_mv);
+                    char msg[64];
                     int len = snprintf(msg, sizeof(msg),
-                        "tx=%u ok=%u fail=%u rf=%d err=%d clk=0x%x ch=%u who=0x%02x\r\n",
+                        "bat=%dmV (%d%%)\r\n",
+                        (int)bat_mv, bat_pct);
+                    for (int i = 0; i < len; i++) {
+                        uart_poll_out(uart, (unsigned char)msg[i]);
+                    }
+                } else if (strcmp(buf, "status") == 0) {
+                    int32_t bat_mv = read_vddh_mv();
+                    int bat_pct = battery_mv_to_pct(bat_mv);
+                    char msg[160];
+                    int len = snprintf(msg, sizeof(msg),
+                        "tx=%u ok=%u fail=%u rf=%d err=%d clk=0x%x ch=%u who=0x%02x bat=%dmV(%d%%)\r\n",
                         (unsigned int)tx_pkt_count,
                         (unsigned int)tx_ok_count,
                         (unsigned int)tx_fail_count,
@@ -188,7 +249,9 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                         (int)last_tx_err,
                         (unsigned int)NRF_CLOCK->HFCLKSTAT,
                         (unsigned int)NRF_RADIO->FREQUENCY,
-                        (unsigned int)lsm_who_am_i);
+                        (unsigned int)lsm_who_am_i,
+                        (int)bat_mv,
+                        bat_pct);
                     for (int i = 0; i < len; i++) {
                         uart_poll_out(uart, (unsigned char)msg[i]);
                     }
