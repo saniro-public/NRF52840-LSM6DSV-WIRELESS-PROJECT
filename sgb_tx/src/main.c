@@ -123,7 +123,9 @@ static int rf_init(void)
     cfg.bitrate = ESB_BITRATE_2MBPS;
     cfg.mode = ESB_MODE_PTX;
     cfg.event_handler = sgb_esb_event_handler;
-    cfg.selective_auto_ack = true;
+    cfg.selective_auto_ack = false;
+    cfg.retransmit_count = 1;
+    cfg.retransmit_delay = 250;
     cfg.tx_output_power = ESB_TX_POWER_8DBM;
 
     int err = esb_init(&cfg);
@@ -270,7 +272,7 @@ int main(void)
     struct esb_payload tx_payload = {
         .length = sizeof(struct sgb_rf_packet),
         .pipe = 0,
-        .noack = true,
+        .noack = false,
     };
     struct sgb_rf_packet pkt = {
         .magic = SGB_RF_MAGIC,

@@ -7,3 +7,19 @@
 &reg1 {
     regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
 };
+
+/ {
+    nrf_radio_fem: skyFem {
+        compatible = "skyworks,sky66112-11", "generic-fem-two-ctrl-pins";
+        ctx-gpios = <&gpio0 24 GPIO_ACTIVE_HIGH>;
+        ctx-settle-time-us = <1>;
+        crx-gpios = <&gpio0 22 GPIO_ACTIVE_HIGH>;
+        crx-settle-time-us = <1>;
+        tx-gain-db = <22>;
+        rx-gain-db = <12>;
+    };
+};
+
+&radio {
+    fem = <&nrf_radio_fem>;
+};

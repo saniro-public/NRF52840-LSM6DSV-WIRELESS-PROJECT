@@ -114,7 +114,7 @@ static int rf_init_rx(void)
     cfg.bitrate = ESB_BITRATE_2MBPS;
     cfg.mode = ESB_MODE_PRX;
     cfg.event_handler = sgb_esb_event_handler;
-    cfg.selective_auto_ack = true;
+    cfg.selective_auto_ack = false;
 
     int err = esb_init(&cfg);
     if (err) {
@@ -205,12 +205,6 @@ int main(void)
     usb_hid_register_device(hid_dev, ds4_report_desc, sizeof(ds4_report_desc), &ds4_hid_ops);
     usb_hid_init(hid_dev);
     usb_enable(NULL);
-
-    /* Enable Holyiot-21017 RFX2401C/SKY66112 FEM in RX LNA mode (CRX=P0.22 HIGH, CTX=P0.24 LOW) */
-    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 24));
-    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 24));
-    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 22));
-    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 22));
 
     /* Green LED (P0.06, active-low): OFF until packets arrive, toggles on RX */
     nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 6));
