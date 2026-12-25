@@ -25,8 +25,10 @@ jobs:
             set -e
             cd /workdir
             for ORIENT in normal inverted handheld; do
-              west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/sgb_tx" \
-                -d "${APP_ROOT}/build_tx_${ORIENT}" -- -DSGB_ORIENTATION=${ORIENT}
+              west build --no-sysbuild -p always -b promicro_uf2/nrf52840/stackedspi "${APP_ROOT}/sgb_tx" \
+                -d "${APP_ROOT}/build_tx_${ORIENT}" -- \
+                -DBOARD_ROOT="${APP_ROOT}" \
+                -DSGB_ORIENTATION=${ORIENT}
               if [ -f "${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr/zephyr.bin" ]; then
                 OUT_DIR="${APP_ROOT}/build_tx_${ORIENT}/sgb_tx/zephyr"
               else
@@ -41,8 +43,9 @@ jobs:
                 "${APP_ROOT}/dist/sgb-tx-${ORIENT}-adauf2.uf2" 0x1000 0xADA52840
             done
 
-            west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
-              -d "${APP_ROOT}/build_rx"
+            west build --no-sysbuild -p always -b holyiot_21017/nrf52840 "${APP_ROOT}/holyiot_rx" \
+              -d "${APP_ROOT}/build_rx" -- \
+              -DBOARD_ROOT="${APP_ROOT}"
             if [ -f "${APP_ROOT}/build_rx/holyiot_rx/zephyr/zephyr.bin" ]; then
               OUT_DIR="${APP_ROOT}/build_rx/holyiot_rx/zephyr"
             else
@@ -54,8 +57,9 @@ jobs:
               "${APP_ROOT}/dist/holyiot-rx-sgb-ds4.uf2" 0x1000 0xADA52840
 
             # S140 v7 (0x27000) offset build for dongles with SoftDevice installed
-            west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+            west build --no-sysbuild -p always -b holyiot_21017/nrf52840 "${APP_ROOT}/holyiot_rx" \
               -d "${APP_ROOT}/build_rx_27000" -- \
+              -DBOARD_ROOT="${APP_ROOT}" \
               -DCONFIG_USE_DT_CODE_PARTITION=n \
               -DCONFIG_FLASH_LOAD_OFFSET=0x27000 \
               -DCONFIG_FLASH_LOAD_SIZE=0xb9000
@@ -70,8 +74,9 @@ jobs:
               "${APP_ROOT}/dist/holyiot-rx-sgb-ds4-0x27000.uf2" 0x27000 0xADA52840
 
             # S140 v6 (0x26000) offset build for dongles with SoftDevice installed
-            west build --no-sysbuild -p always -b nrf52840dongle/nrf52840 "${APP_ROOT}/holyiot_rx" \
+            west build --no-sysbuild -p always -b holyiot_21017/nrf52840 "${APP_ROOT}/holyiot_rx" \
               -d "${APP_ROOT}/build_rx_26000" -- \
+              -DBOARD_ROOT="${APP_ROOT}" \
               -DCONFIG_USE_DT_CODE_PARTITION=n \
               -DCONFIG_FLASH_LOAD_OFFSET=0x26000 \
               -DCONFIG_FLASH_LOAD_SIZE=0xba000

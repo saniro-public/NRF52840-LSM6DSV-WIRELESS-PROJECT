@@ -1,43 +1,6 @@
-/* Exact SPIM3 pinout extracted from promicro_uf2/nrf52840/stackedspi (fix35) */
-&pinctrl {
-    spi3_sgb_default: spi3_sgb_default {
-        group1 {
-            psels = <NRF_PSEL(SPIM_SCK,  0, 22)>,
-                    <NRF_PSEL(SPIM_MOSI, 0, 24)>,
-                    <NRF_PSEL(SPIM_MISO, 0, 11)>;
-        };
-    };
-    spi3_sgb_sleep: spi3_sgb_sleep {
-        group1 {
-            psels = <NRF_PSEL(SPIM_SCK,  0, 22)>,
-                    <NRF_PSEL(SPIM_MOSI, 0, 24)>,
-                    <NRF_PSEL(SPIM_MISO, 0, 11)>;
-            low-power-enable;
-        };
-    };
-};
-
-&spi3 {
-    compatible = "nordic,nrf-spim";
-    status = "okay";
-    pinctrl-0 = <&spi3_sgb_default>;
-    pinctrl-1 = <&spi3_sgb_sleep>;
-    pinctrl-names = "default", "sleep";
-    cs-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
-
-    lsm6dsv: lsm6dsv@0 {
-        compatible = "vnd,spi-device";
-        reg = <0>;
-        spi-max-frequency = <4000000>;
-    };
-};
-
-/* nrf52840dongle/nrf52840 already defines cdc_acm_uart under &zephyr_udc0. */
-/* Use LDO mode so ProMicro/SuperMini clones without a DCDC inductor radiate full RF power. */
-&reg0 {
-    status = "disabled";
-};
-
-&reg1 {
-    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+/* promicro_uf2/nrf52840/stackedspi already defines spi3 (SCK=P0.22, MOSI=P0.24, MISO=P0.11, CS=P1.00),
+ * vcc-gpios (P0.17), gnd-gpios (P0.20), and cdc_acm_uart.
+ */
+&imu_spi {
+    spi-max-frequency = <4000000>;
 };

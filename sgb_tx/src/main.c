@@ -24,7 +24,7 @@
 #define LSM_OUTX_L_G    0x22 /* 12 bytes: Gx, Gy, Gz, Ax, Ay, Az (int16 LE) */
 
 static const struct spi_dt_spec lsm_spi = SPI_DT_SPEC_GET(
-    DT_NODELABEL(lsm6dsv),
+    DT_NODELABEL(imu_spi),
     SPI_OP_MODE_MASTER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB |
     SPI_MODE_CPOL | SPI_MODE_CPHA,
     0);
@@ -218,26 +218,7 @@ int main(void)
         return -ENODEV;
     }
 
-    /* Power on ProMicro/SuperMini EXT_VCC (P0.13 HIGH) and StackedSPI LSM6DSV rails (VCC=P0.17 HIGH, GND=P0.20 LOW, high-drive) */
-    nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 13));
-    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 13));
-
-    nrf_gpio_cfg(NRF_GPIO_PIN_MAP(0, 17),
-                 NRF_GPIO_PIN_DIR_OUTPUT,
-                 NRF_GPIO_PIN_INPUT_DISCONNECT,
-                 NRF_GPIO_PIN_NOPULL,
-                 NRF_GPIO_PIN_H0H1,
-                 NRF_GPIO_PIN_NOSENSE);
-    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 17));
-
-    nrf_gpio_cfg(NRF_GPIO_PIN_MAP(0, 20),
-                 NRF_GPIO_PIN_DIR_OUTPUT,
-                 NRF_GPIO_PIN_INPUT_DISCONNECT,
-                 NRF_GPIO_PIN_NOPULL,
-                 NRF_GPIO_PIN_H0H1,
-                 NRF_GPIO_PIN_NOSENSE);
-    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 20));
-
+    /* promicro_uf2/board.c already powers on vcc-gpios (P0.17) and gnd-gpios (P0.20) in PRE_KERNEL_1 */
     k_msleep(50);
 
     lsm_init_1920hz();

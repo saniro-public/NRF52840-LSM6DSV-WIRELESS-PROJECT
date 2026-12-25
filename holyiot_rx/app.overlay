@@ -1,9 +1,1 @@
-/* nrf52840dongle/nrf52840 already defines cdc_acm_uart under &zephyr_udc0. */
-/* Match Holyiot-21017 regulator configuration (LDO mode, reg0 disabled). */
-&reg0 {
-    status = "disabled";
-};
-
-&reg1 {
-    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
-};
+/* holyiot_21017/nrf52840 already defines LDO regulator, SKY66112/RFX2401C FEM, and cdc_acm_uart. */
