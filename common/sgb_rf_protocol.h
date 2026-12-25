@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define SGB_RF_MAGIC        0x5A
-#define SGB_RF_CHANNEL      64   /* 2464 MHz (between Wi-Fi ch 6 and 11) */
+#define SGB_RF_CHANNEL      78   /* 2478 MHz (above Wi-Fi ch 11 for minimal interference) */
 
 /* Standard 5-byte Nordic ESB pipe 0 address */
 #define SGB_RF_BASE_ADDR_0  { 0xE7, 0xE7, 0xE7, 0xE7 }

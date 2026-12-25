@@ -258,7 +258,7 @@ int main(void)
         .flags = 1,
     };
 
-    const uint32_t period_cyc = k_us_to_cyc_near32(1000);
+    const uint32_t period_cyc = k_us_to_cyc_near32(500);
     uint32_t next_cyc = k_cycle_get_32();
     uint8_t seq = 0;
 
