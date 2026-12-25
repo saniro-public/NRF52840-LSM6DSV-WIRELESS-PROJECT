@@ -236,7 +236,7 @@ int main(void)
                  NRF_GPIO_PIN_NOSENSE);
     nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 20));
 
-    k_msleep(20);
+    k_msleep(50);
 
     lsm_init_1920hz();
     uint8_t who = 0;

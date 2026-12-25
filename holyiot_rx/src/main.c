@@ -44,6 +44,7 @@ static const uint8_t ds4_report_desc[] = {
 static struct k_spinlock imu_lock;
 static struct sgb_rf_packet latest_pkt;
 static volatile uint32_t rx_pkt_count = 0;
+static volatile uint32_t rx_any_count = 0;
 static volatile int rf_init_err = 0;
 static K_SEM_DEFINE(ep_ready_sem, 1, 1);
 
@@ -87,6 +88,7 @@ static void sgb_esb_event_handler(struct esb_evt const *event)
     struct esb_payload rx_payload;
     if (event->evt_id == ESB_EVENT_RX_RECEIVED) {
         while (esb_read_rx_payload(&rx_payload) == 0) {
+            rx_any_count++;
             if (rx_payload.length == sizeof(struct sgb_rf_packet) &&
                 rx_payload.data[0] == SGB_RF_MAGIC) {
                 k_spinlock_key_t key = k_spin_lock(&imu_lock);
@@ -167,8 +169,9 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     k_spin_unlock(&imu_lock, key);
                     char msg[128];
                     int len = snprintf(msg, sizeof(msg),
-                        "rx=%u rf=%d g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
+                        "rx=%u any=%u rf=%d g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
                         (unsigned int)count,
+                        (unsigned int)rx_any_count,
                         (int)rf_init_err,
                         snap.gx, snap.gy, snap.gz,
                         snap.ax, snap.ay, snap.az);
