@@ -159,7 +159,7 @@ static volatile uint8_t lsm_who_am_i = 0;
 static void cdc_dfu_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
-    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart));
+    const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
     if (!device_is_ready(uart)) {
         return;
     }
