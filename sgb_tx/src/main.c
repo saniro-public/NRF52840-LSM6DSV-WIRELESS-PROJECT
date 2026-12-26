@@ -209,6 +209,8 @@ static int battery_mv_to_pct(int32_t mv)
 static volatile uint32_t tx_pkt_count = 0;
 static volatile uint8_t lsm_who_am_i = 0;
 
+static volatile bool usb_active = false;
+
 /* Optional USB CDC 'dfu'/'status'/'bat' listener thread */
 static void cdc_dfu_thread(void *p1, void *p2, void *p3)
 {
@@ -220,6 +222,15 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
     char buf[16];
     int idx = 0;
     while (1) {
+        if (!usb_active) {
+            if (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) {
+                if (usb_enable(NULL) == 0) {
+                    usb_active = true;
+                }
+            }
+            k_msleep(200);
+            continue;
+        }
         unsigned char c;
         if (uart_poll_in(uart, &c) == 0) {
             uart_poll_out(uart, c);
@@ -275,12 +286,17 @@ K_THREAD_DEFINE(cdc_dfu_tid, 1024, cdc_dfu_thread, NULL, NULL, NULL, 7, 0, 0);
 
 int main(void)
 {
-    clocks_start();
-    usb_enable(NULL);
-
-    /* ProMicro nRF52840 blue LED (P0.15) toggles every 256 TX packets */
+    /* Turn on ProMicro/SuperMini blue LED (P0.15) immediately to show main() started */
     nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 15));
-    nrf_gpio_pin_clear(NRF_GPIO_PIN_MAP(0, 15));
+    nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 15));
+
+    clocks_start();
+
+    if (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) {
+        if (usb_enable(NULL) == 0) {
+            usb_active = true;
+        }
+    }
 
     if (!spi_is_ready_dt(&lsm_spi)) {
         return -ENODEV;
