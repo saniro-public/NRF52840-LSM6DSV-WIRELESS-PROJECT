@@ -239,8 +239,9 @@ int main(void)
         report[2] = 0x80;       /* LY center */
         report[3] = 0x80;       /* RX center */
         report[4] = 0x80;       /* RY center */
-        report[5] = 0x08;       /* D-pad neutral */
-        report[7] = counter++;  /* Rolling counter */
+        report[5] = 0x08;       /* D-pad neutral, face buttons released */
+        report[6] = 0x00;       /* Shoulder/Share/Options/Stick buttons released */
+        report[7] = (uint8_t)((counter++ & 0x3F) << 2); /* 6-bit counter in bits 7..2; PS(bit 0) & Touchpad(bit 1) = 0 */
 
         /* 16-bit DS4 timestamp (5.33 us ticks -> 187.5 ticks/ms) */
         uint16_t ts = (uint16_t)((k_uptime_get_32() * 188U) & 0xFFFFU);
@@ -264,6 +265,8 @@ int main(void)
         report[24] = (uint8_t)((snap.az >> 8) & 0xFF);
 
         report[30] = 0x1B;      /* USB connected + full battery */
+        report[35] = 0x80;      /* Touchpad finger 1 inactive */
+        report[39] = 0x80;      /* Touchpad finger 2 inactive */
 
         int err = hid_int_ep_write(hid_dev, report, sizeof(report), NULL);
         if (err != 0) {
