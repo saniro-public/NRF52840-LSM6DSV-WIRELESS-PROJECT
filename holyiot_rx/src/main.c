@@ -44,8 +44,16 @@ static const uint8_t ds4_report_desc[] = {
 static struct k_spinlock imu_lock;
 static struct sgb_rf_packet latest_pkt;
 static uint32_t last_rx_cyc = 0;
+static uint8_t last_rx_seq = 0;
+static uint8_t last_tx_up_s = 0;
 static volatile uint32_t rx_pkt_count = 0;
 static volatile uint32_t rx_any_count = 0;
+static volatile uint32_t rx_drop_count = 0;
+static volatile uint32_t rx_gap_count = 0;
+static volatile uint32_t rx_max_gap_ms = 0;
+static volatile uint32_t tx_reboot_count = 0;
+static volatile uint32_t gyro_sat_count = 0;
+static volatile uint32_t hid_stale_count = 0;
 static volatile int rf_init_err = 0;
 static K_SEM_DEFINE(ep_ready_sem, 1, 1);
 
@@ -92,11 +100,38 @@ static void sgb_esb_event_handler(struct esb_evt const *event)
             rx_any_count++;
             if (rx_payload.length == sizeof(struct sgb_rf_packet) &&
                 rx_payload.data[0] == SGB_RF_MAGIC) {
+                struct sgb_rf_packet incoming;
+                memcpy(&incoming, rx_payload.data, sizeof(incoming));
+                uint32_t now_cyc = k_cycle_get_32();
+                uint8_t cur_up_s = (uint8_t)((incoming.flags >> 1) & 0x7FU);
+
                 k_spinlock_key_t key = k_spin_lock(&imu_lock);
-                memcpy(&latest_pkt, rx_payload.data, sizeof(latest_pkt));
-                last_rx_cyc = k_cycle_get_32();
-                k_spin_unlock(&imu_lock, key);
+                if (rx_pkt_count > 0) {
+                    uint32_t gap_ms = k_cyc_to_ms_floor32(now_cyc - last_rx_cyc);
+                    if (gap_ms > rx_max_gap_ms) {
+                        rx_max_gap_ms = gap_ms;
+                    }
+                    if (gap_ms > 25U) {
+                        rx_gap_count++;
+                    }
+                    uint8_t missed = (uint8_t)(incoming.seq - last_rx_seq - 1U);
+                    rx_drop_count += missed;
+                    if (cur_up_s < last_tx_up_s) {
+                        tx_reboot_count++;
+                    }
+                }
+                if (incoming.gx >= 32700 || incoming.gx <= -32700 ||
+                    incoming.gy >= 32700 || incoming.gy <= -32700 ||
+                    incoming.gz >= 32700 || incoming.gz <= -32700) {
+                    gyro_sat_count++;
+                }
+                latest_pkt = incoming;
+                last_rx_cyc = now_cyc;
+                last_rx_seq = incoming.seq;
+                last_tx_up_s = cur_up_s;
                 rx_pkt_count++;
+                k_spin_unlock(&imu_lock, key);
+
                 if ((rx_pkt_count & 0x3F) == 0) {
                     nrf_gpio_pin_toggle(NRF_GPIO_PIN_MAP(0, 6));
                 }
@@ -162,27 +197,50 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                 if (strcmp(buf, "dfu") == 0) {
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
+                } else if (strcmp(buf, "clear") == 0) {
+                    k_spinlock_key_t key = k_spin_lock(&imu_lock);
+                    rx_drop_count = 0;
+                    rx_gap_count = 0;
+                    rx_max_gap_ms = 0;
+                    tx_reboot_count = 0;
+                    gyro_sat_count = 0;
+                    hid_stale_count = 0;
+                    k_spin_unlock(&imu_lock, key);
+                    const char *ok = "cleared\r\n";
+                    for (int i = 0; ok[i] != '\0'; i++) {
+                        uart_poll_out(uart, (unsigned char)ok[i]);
+                    }
                 } else if (strcmp(buf, "status") == 0) {
                     struct sgb_rf_packet snap;
-                    uint32_t count;
+                    uint32_t count, drops, gaps, maxgap, reboots, sat, stale;
                     k_spinlock_key_t key = k_spin_lock(&imu_lock);
                     snap = latest_pkt;
                     count = rx_pkt_count;
+                    drops = rx_drop_count;
+                    gaps = rx_gap_count;
+                    maxgap = rx_max_gap_ms;
+                    reboots = tx_reboot_count;
+                    sat = gyro_sat_count;
+                    stale = hid_stale_count;
                     k_spin_unlock(&imu_lock, key);
-                    char msg[192];
+                    unsigned int cal = snap.flags & 1U;
+                    unsigned int up_s = (snap.flags >> 1) & 0x7FU;
+                    unsigned int rst = (snap.flags >> 8) & 0xFFU;
+                    char msg[220];
                     int len = snprintf(msg, sizeof(msg),
-                        "rx=%u any=%u rf=%d clk=0x%x rad=%u ch=%u p0=0x%x ea=%u ec=%u g=(%d,%d,%d) a=(%d,%d,%d)\r\n",
+                        "rx=%u drop=%u gaps=%u maxgap=%ums stale=%u reboots=%u sat=%u up=%us rst=0x%02x cal=%u ch=%u g=(%d,%d,%d)\r\n",
                         (unsigned int)count,
-                        (unsigned int)rx_any_count,
-                        (int)rf_init_err,
-                        (unsigned int)NRF_CLOCK->HFCLKSTAT,
-                        (unsigned int)NRF_RADIO->STATE,
+                        (unsigned int)drops,
+                        (unsigned int)gaps,
+                        (unsigned int)maxgap,
+                        (unsigned int)stale,
+                        (unsigned int)reboots,
+                        (unsigned int)sat,
+                        up_s,
+                        rst,
+                        cal,
                         (unsigned int)NRF_RADIO->FREQUENCY,
-                        (unsigned int)NRF_P0->OUT,
-                        (unsigned int)NRF_RADIO->EVENTS_ADDRESS,
-                        (unsigned int)NRF_RADIO->EVENTS_CRCERROR,
-                        snap.gx, snap.gy, snap.gz,
-                        snap.ax, snap.ay, snap.az);
+                        snap.gx, snap.gy, snap.gz);
                     for (int i = 0; i < len; i++) {
                         uart_poll_out(uart, (unsigned char)msg[i]);
                     }
@@ -241,6 +299,9 @@ int main(void)
 
         uint32_t now_cyc = k_cycle_get_32();
         if (rx_cnt == 0 || k_cyc_to_ms_floor32(now_cyc - rx_cyc) > 25U) {
+            if (rx_cnt > 0) {
+                hid_stale_count++;
+            }
             snap.gx = 0;
             snap.gy = 0;
             snap.gz = 0;

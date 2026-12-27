@@ -286,6 +286,9 @@ K_THREAD_DEFINE(cdc_dfu_tid, 1024, cdc_dfu_thread, NULL, NULL, NULL, 7, 0, 0);
 
 int main(void)
 {
+    uint8_t reset_reas = (uint8_t)(NRF_POWER->RESETREAS & 0xFFU);
+    NRF_POWER->RESETREAS = 0xFFFFFFFFU;
+
     /* Turn on ProMicro/SuperMini blue LED (P0.15) immediately to show main() started */
     nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(0, 15));
     nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(0, 15));
@@ -424,6 +427,11 @@ int main(void)
             pkt.ay = clamp_i16(-az);
             pkt.az = clamp_i16(-ax);
 #endif
+            uint32_t up_s = (uint32_t)(k_uptime_get() / 1000LL);
+            if (up_s > 127U) {
+                up_s = 127U;
+            }
+            pkt.flags = (uint16_t)((cal_flag & 1U) | ((up_s & 0x7FU) << 1) | ((uint16_t)reset_reas << 8));
             pkt.seq = seq++;
             memcpy(tx_payload.data, &pkt, sizeof(pkt));
             int tx_err = esb_write_payload(&tx_payload);
