@@ -243,8 +243,9 @@ int main(void)
         report[6] = 0x00;       /* Shoulder/Share/Options/Stick buttons released */
         report[7] = (uint8_t)((counter++ & 0x3F) << 2); /* 6-bit counter in bits 7..2; PS(bit 0) & Touchpad(bit 1) = 0 */
 
-        /* 16-bit DS4 timestamp (5.33 us ticks -> 187.5 ticks/ms) */
-        uint16_t ts = (uint16_t)((k_uptime_get_32() * 188U) & 0xFFFFU);
+        /* 16-bit DS4 timestamp (5.333 us ticks = us * 3 / 16) */
+        uint64_t now_us = k_cyc_to_us_floor64(k_cycle_get_32());
+        uint16_t ts = (uint16_t)(((now_us * 3ULL) / 16ULL) & 0xFFFFU);
         report[10] = (uint8_t)(ts & 0xFF);
         report[11] = (uint8_t)((ts >> 8) & 0xFF);
 

@@ -124,7 +124,7 @@ static int rf_init(void)
     cfg.mode = ESB_MODE_PTX;
     cfg.event_handler = sgb_esb_event_handler;
     cfg.selective_auto_ack = true;
-    cfg.tx_output_power = ESB_TX_POWER_8DBM;
+    cfg.tx_output_power = ESB_TX_POWER_4DBM;
 
     int err = esb_init(&cfg);
     if (err) {
@@ -306,31 +306,23 @@ int main(void)
     k_msleep(50);
 
     lsm_init_1920hz();
+    /* Wait for LSM6DSV gyro turn-on transient (~70 ms) to settle */
+    k_msleep(100);
     uint8_t who = 0;
     if (lsm_read_regs(LSM_WHO_AM_I, &who, 1) == 0) {
         lsm_who_am_i = who;
     }
     rf_init_err = rf_init();
 
-    /* 400 ms stationary gyro ZRO auto-calibration at boot */
-    int32_t zro_sum[3] = {0, 0, 0};
     uint8_t raw[12];
-    for (int i = 0; i < 400; i++) {
-        if (lsm_read_regs(LSM_OUTX_L_G, raw, 12) == 0) {
-            int16_t rx = (int16_t)(raw[0] | (raw[1] << 8));
-            int16_t ry = (int16_t)(raw[2] | (raw[3] << 8));
-            int16_t rz = (int16_t)(raw[4] | (raw[5] << 8));
-            zro_sum[0] += rx;
-            zro_sum[1] += ry;
-            zro_sum[2] += rz;
-        }
-        k_msleep(1);
-    }
-    int16_t zro[3] = {
-        (int16_t)(zro_sum[0] / 400),
-        (int16_t)(zro_sum[1] / 400),
-        (int16_t)(zro_sum[2] / 400),
-    };
+    int16_t zro[3] = {0, 0, 0};
+    bool zro_locked = false;
+
+    /* Motion-gated stationary ZRO tracker (500 samples @ 2000 Hz = 250 ms) */
+    int32_t cal_sum[3] = {0, 0, 0};
+    int16_t cal_min[3] = {32767, 32767, 32767};
+    int16_t cal_max[3] = {-32768, -32768, -32768};
+    int cal_count = 0;
 
     struct esb_payload tx_payload = {
         .length = sizeof(struct sgb_rf_packet),
@@ -339,7 +331,7 @@ int main(void)
     };
     struct sgb_rf_packet pkt = {
         .magic = SGB_RF_MAGIC,
-        .flags = 1,
+        .flags = 0,
     };
 
     const uint32_t period_cyc = k_us_to_cyc_near32(500);
@@ -349,21 +341,69 @@ int main(void)
     while (1) {
         if (lsm_read_regs(LSM_OUTX_L_G, raw, 12) == 0) {
             /* Raw LSM6DSV: Gyro ±2000 dps (70 mdps/LSB), Accel ±16g (1/2048 g/LSB) */
-            int32_t g0 = (int16_t)(raw[0] | (raw[1] << 8)) - zro[0];
-            int32_t g1 = (int16_t)(raw[2] | (raw[3] << 8)) - zro[1];
-            int32_t g2 = (int16_t)(raw[4] | (raw[5] << 8)) - zro[2];
+            int16_t rg0 = (int16_t)(raw[0] | (raw[1] << 8));
+            int16_t rg1 = (int16_t)(raw[2] | (raw[3] << 8));
+            int16_t rg2 = (int16_t)(raw[4] | (raw[5] << 8));
+
+            if (!zro_locked) {
+                if (rg0 < cal_min[0]) cal_min[0] = rg0;
+                if (rg0 > cal_max[0]) cal_max[0] = rg0;
+                if (rg1 < cal_min[1]) cal_min[1] = rg1;
+                if (rg1 > cal_max[1]) cal_max[1] = rg1;
+                if (rg2 < cal_min[2]) cal_min[2] = rg2;
+                if (rg2 > cal_max[2]) cal_max[2] = rg2;
+
+                /* Reject window immediately if motion exceeds ±4.2 dps (60 LSB) peak-to-peak */
+                if ((cal_max[0] - cal_min[0]) > 60 ||
+                    (cal_max[1] - cal_min[1]) > 60 ||
+                    (cal_max[2] - cal_min[2]) > 60) {
+                    cal_sum[0] = cal_sum[1] = cal_sum[2] = 0;
+                    cal_min[0] = cal_min[1] = cal_min[2] = 32767;
+                    cal_max[0] = cal_max[1] = cal_max[2] = -32768;
+                    cal_count = 0;
+                } else {
+                    cal_sum[0] += rg0;
+                    cal_sum[1] += rg1;
+                    cal_sum[2] += rg2;
+                    cal_count++;
+                    if (cal_count >= 500) {
+                        int32_t avg0 = cal_sum[0] / 500;
+                        int32_t avg1 = cal_sum[1] / 500;
+                        int32_t avg2 = cal_sum[2] / 500;
+                        /* Only lock if within sane LSM6DSV ZRO range (±150 LSB ≈ ±10.5 dps) */
+                        if (avg0 > -150 && avg0 < 150 &&
+                            avg1 > -150 && avg1 < 150 &&
+                            avg2 > -150 && avg2 < 150) {
+                            zro[0] = (int16_t)avg0;
+                            zro[1] = (int16_t)avg1;
+                            zro[2] = (int16_t)avg2;
+                            zro_locked = true;
+                            pkt.flags = 1;
+                        } else {
+                            cal_sum[0] = cal_sum[1] = cal_sum[2] = 0;
+                            cal_min[0] = cal_min[1] = cal_min[2] = 32767;
+                            cal_max[0] = cal_max[1] = cal_max[2] = -32768;
+                            cal_count = 0;
+                        }
+                    }
+                }
+            }
+
+            int32_t g0 = (int32_t)rg0 - zro[0];
+            int32_t g1 = (int32_t)rg1 - zro[1];
+            int32_t g2 = (int32_t)rg2 - zro[2];
 
             int32_t a0 = (int16_t)(raw[6]  | (raw[7]  << 8));
             int32_t a1 = (int16_t)(raw[8]  | (raw[9]  << 8));
             int32_t a2 = (int16_t)(raw[10] | (raw[11] << 8));
 
-            /* Scale to DS4 units:
-             * Gyro:  70 mdps/LSB * 16 LSB/(deg/s) * (32767/32000) = * 1147 / 1000
-             * Accel: (1/2048 g/LSB) * 8192 LSB/g = * 4
+            /* Exact DS4 scaling:
+             * Gyro:  70 mdps/LSB * 16 LSB/(deg/s) = 1.120 -> * 1120 / 1000
+             * Accel: (1/2048 g/LSB) * 8192 LSB/g  = * 4
              */
-            int32_t gx = (g0 * 1147) / 1000;
-            int32_t gy = (g1 * 1147) / 1000;
-            int32_t gz = (g2 * 1147) / 1000;
+            int32_t gx = (g0 * 1120) / 1000;
+            int32_t gy = (g1 * 1120) / 1000;
+            int32_t gz = (g2 * 1120) / 1000;
             int32_t ax = a0 * 4;
             int32_t ay = a1 * 4;
             int32_t az = a2 * 4;
