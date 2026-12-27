@@ -43,6 +43,7 @@ static const uint8_t ds4_report_desc[] = {
 
 static struct k_spinlock imu_lock;
 static struct sgb_rf_packet latest_pkt;
+static uint32_t last_rx_cyc = 0;
 static volatile uint32_t rx_pkt_count = 0;
 static volatile uint32_t rx_any_count = 0;
 static volatile int rf_init_err = 0;
@@ -93,6 +94,7 @@ static void sgb_esb_event_handler(struct esb_evt const *event)
                 rx_payload.data[0] == SGB_RF_MAGIC) {
                 k_spinlock_key_t key = k_spin_lock(&imu_lock);
                 memcpy(&latest_pkt, rx_payload.data, sizeof(latest_pkt));
+                last_rx_cyc = k_cycle_get_32();
                 k_spin_unlock(&imu_lock, key);
                 rx_pkt_count++;
                 if ((rx_pkt_count & 0x3F) == 0) {
@@ -229,9 +231,20 @@ int main(void)
         k_sem_take(&ep_ready_sem, K_MSEC(5));
 
         struct sgb_rf_packet snap;
+        uint32_t rx_cyc;
+        uint32_t rx_cnt;
         k_spinlock_key_t key = k_spin_lock(&imu_lock);
         snap = latest_pkt;
+        rx_cyc = last_rx_cyc;
+        rx_cnt = rx_pkt_count;
         k_spin_unlock(&imu_lock, key);
+
+        uint32_t now_cyc = k_cycle_get_32();
+        if (rx_cnt == 0 || k_cyc_to_ms_floor32(now_cyc - rx_cyc) > 25U) {
+            snap.gx = 0;
+            snap.gy = 0;
+            snap.gz = 0;
+        }
 
         memset(report, 0, sizeof(report));
         report[0] = 0x01;       /* DS4 Input Report ID */

@@ -124,7 +124,7 @@ static int rf_init(void)
     cfg.mode = ESB_MODE_PTX;
     cfg.event_handler = sgb_esb_event_handler;
     cfg.selective_auto_ack = true;
-    cfg.tx_output_power = ESB_TX_POWER_4DBM;
+    cfg.tx_output_power = ESB_TX_POWER_8DBM;
 
     int err = esb_init(&cfg);
     if (err) {
@@ -316,13 +316,51 @@ int main(void)
 
     uint8_t raw[12];
     int16_t zro[3] = {0, 0, 0};
-    bool zro_locked = false;
+    uint16_t cal_flag = 0;
 
-    /* Motion-gated stationary ZRO tracker (500 samples @ 2000 Hz = 250 ms) */
-    int32_t cal_sum[3] = {0, 0, 0};
-    int16_t cal_min[3] = {32767, 32767, 32767};
-    int16_t cal_max[3] = {-32768, -32768, -32768};
-    int cal_count = 0;
+    /* Startup-only ZRO calibration (250 ms = 500 samples @ 2000 Hz).
+     * Never runs again after boot so steady aiming is never disturbed.
+     */
+    {
+        int32_t cal_sum[3] = {0, 0, 0};
+        int16_t cal_min[3] = {32767, 32767, 32767};
+        int16_t cal_max[3] = {-32768, -32768, -32768};
+        int valid = 0;
+        for (int i = 0; i < 500; i++) {
+            if (lsm_read_regs(LSM_OUTX_L_G, raw, 12) == 0) {
+                int16_t rg0 = (int16_t)(raw[0] | (raw[1] << 8));
+                int16_t rg1 = (int16_t)(raw[2] | (raw[3] << 8));
+                int16_t rg2 = (int16_t)(raw[4] | (raw[5] << 8));
+                if (rg0 < cal_min[0]) cal_min[0] = rg0;
+                if (rg0 > cal_max[0]) cal_max[0] = rg0;
+                if (rg1 < cal_min[1]) cal_min[1] = rg1;
+                if (rg1 > cal_max[1]) cal_max[1] = rg1;
+                if (rg2 < cal_min[2]) cal_min[2] = rg2;
+                if (rg2 > cal_max[2]) cal_max[2] = rg2;
+                cal_sum[0] += rg0;
+                cal_sum[1] += rg1;
+                cal_sum[2] += rg2;
+                valid++;
+            }
+            k_usleep(500);
+        }
+        if (valid >= 450 &&
+            (cal_max[0] - cal_min[0]) <= 80 &&
+            (cal_max[1] - cal_min[1]) <= 80 &&
+            (cal_max[2] - cal_min[2]) <= 80) {
+            int32_t avg0 = cal_sum[0] / valid;
+            int32_t avg1 = cal_sum[1] / valid;
+            int32_t avg2 = cal_sum[2] / valid;
+            if (avg0 > -150 && avg0 < 150 &&
+                avg1 > -150 && avg1 < 150 &&
+                avg2 > -150 && avg2 < 150) {
+                zro[0] = (int16_t)avg0;
+                zro[1] = (int16_t)avg1;
+                zro[2] = (int16_t)avg2;
+                cal_flag = 1;
+            }
+        }
+    }
 
     struct esb_payload tx_payload = {
         .length = sizeof(struct sgb_rf_packet),
@@ -331,7 +369,7 @@ int main(void)
     };
     struct sgb_rf_packet pkt = {
         .magic = SGB_RF_MAGIC,
-        .flags = 0,
+        .flags = cal_flag,
     };
 
     const uint32_t period_cyc = k_us_to_cyc_near32(500);
@@ -344,50 +382,6 @@ int main(void)
             int16_t rg0 = (int16_t)(raw[0] | (raw[1] << 8));
             int16_t rg1 = (int16_t)(raw[2] | (raw[3] << 8));
             int16_t rg2 = (int16_t)(raw[4] | (raw[5] << 8));
-
-            if (!zro_locked) {
-                if (rg0 < cal_min[0]) cal_min[0] = rg0;
-                if (rg0 > cal_max[0]) cal_max[0] = rg0;
-                if (rg1 < cal_min[1]) cal_min[1] = rg1;
-                if (rg1 > cal_max[1]) cal_max[1] = rg1;
-                if (rg2 < cal_min[2]) cal_min[2] = rg2;
-                if (rg2 > cal_max[2]) cal_max[2] = rg2;
-
-                /* Reject window immediately if motion exceeds ±4.2 dps (60 LSB) peak-to-peak */
-                if ((cal_max[0] - cal_min[0]) > 60 ||
-                    (cal_max[1] - cal_min[1]) > 60 ||
-                    (cal_max[2] - cal_min[2]) > 60) {
-                    cal_sum[0] = cal_sum[1] = cal_sum[2] = 0;
-                    cal_min[0] = cal_min[1] = cal_min[2] = 32767;
-                    cal_max[0] = cal_max[1] = cal_max[2] = -32768;
-                    cal_count = 0;
-                } else {
-                    cal_sum[0] += rg0;
-                    cal_sum[1] += rg1;
-                    cal_sum[2] += rg2;
-                    cal_count++;
-                    if (cal_count >= 500) {
-                        int32_t avg0 = cal_sum[0] / 500;
-                        int32_t avg1 = cal_sum[1] / 500;
-                        int32_t avg2 = cal_sum[2] / 500;
-                        /* Only lock if within sane LSM6DSV ZRO range (±150 LSB ≈ ±10.5 dps) */
-                        if (avg0 > -150 && avg0 < 150 &&
-                            avg1 > -150 && avg1 < 150 &&
-                            avg2 > -150 && avg2 < 150) {
-                            zro[0] = (int16_t)avg0;
-                            zro[1] = (int16_t)avg1;
-                            zro[2] = (int16_t)avg2;
-                            zro_locked = true;
-                            pkt.flags = 1;
-                        } else {
-                            cal_sum[0] = cal_sum[1] = cal_sum[2] = 0;
-                            cal_min[0] = cal_min[1] = cal_min[2] = 32767;
-                            cal_max[0] = cal_max[1] = cal_max[2] = -32768;
-                            cal_count = 0;
-                        }
-                    }
-                }
-            }
 
             int32_t g0 = (int32_t)rg0 - zro[0];
             int32_t g1 = (int32_t)rg1 - zro[1];
