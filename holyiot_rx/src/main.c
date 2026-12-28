@@ -103,7 +103,7 @@ static void sgb_esb_event_handler(struct esb_evt const *event)
                 struct sgb_rf_packet incoming;
                 memcpy(&incoming, rx_payload.data, sizeof(incoming));
                 uint32_t now_cyc = k_cycle_get_32();
-                uint8_t cur_up_s = (uint8_t)((incoming.flags >> 1) & 0x7FU);
+                uint8_t cur_up_s = SGB_FLAGS_UP_S(incoming.flags);
 
                 k_spinlock_key_t key = k_spin_lock(&imu_lock);
                 if (rx_pkt_count > 0) {
@@ -223,12 +223,13 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     sat = gyro_sat_count;
                     stale = hid_stale_count;
                     k_spin_unlock(&imu_lock, key);
-                    unsigned int cal = snap.flags & 1U;
-                    unsigned int up_s = (snap.flags >> 1) & 0x7FU;
-                    unsigned int rst = (snap.flags >> 8) & 0xFFU;
+                    unsigned int cal = SGB_FLAGS_CAL(snap.flags);
+                    unsigned int bat_pct = SGB_FLAGS_BAT_PCT(snap.flags);
+                    unsigned int usb_chg = SGB_FLAGS_USB_CHG(snap.flags);
+                    unsigned int up_s = SGB_FLAGS_UP_S(snap.flags);
                     char msg[220];
                     int len = snprintf(msg, sizeof(msg),
-                        "rx=%u drop=%u gaps=%u maxgap=%ums stale=%u reboots=%u sat=%u up=%us rst=0x%02x cal=%u ch=%u g=(%d,%d,%d)\r\n",
+                        "rx=%u drop=%u gaps=%u maxgap=%ums stale=%u reboots=%u sat=%u bat=%u%% chg=%u up=%us cal=%u ch=%u g=(%d,%d,%d)\r\n",
                         (unsigned int)count,
                         (unsigned int)drops,
                         (unsigned int)gaps,
@@ -236,8 +237,9 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                         (unsigned int)stale,
                         (unsigned int)reboots,
                         (unsigned int)sat,
+                        bat_pct,
+                        usb_chg,
                         up_s,
-                        rst,
                         cal,
                         (unsigned int)NRF_RADIO->FREQUENCY,
                         snap.gx, snap.gy, snap.gz);
@@ -339,7 +341,21 @@ int main(void)
         report[23] = (uint8_t)(snap.az & 0xFF);
         report[24] = (uint8_t)((snap.az >> 8) & 0xFF);
 
-        report[30] = 0x1B;      /* USB connected + full battery */
+        if (rx_cnt == 0) {
+            report[30] = 0x00;  /* No TX connected yet -> 0% on battery */
+        } else {
+            unsigned int bat_pct = SGB_FLAGS_BAT_PCT(snap.flags);
+            if (bat_pct > 100U) {
+                bat_pct = 100U;
+            }
+            unsigned int usb_chg = SGB_FLAGS_USB_CHG(snap.flags);
+            uint8_t ds4_bat = (uint8_t)((bat_pct + 5U) / 10U); /* 0..10 (0%..100%) */
+            if (usb_chg) {
+                report[30] = (bat_pct >= 98U) ? 0x1B : (uint8_t)(0x10U | ds4_bat);
+            } else {
+                report[30] = ds4_bat;
+            }
+        }
         report[35] = 0x80;      /* Touchpad finger 1 inactive */
         report[39] = 0x80;      /* Touchpad finger 2 inactive */
 

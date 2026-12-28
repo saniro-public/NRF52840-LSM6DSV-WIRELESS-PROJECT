@@ -203,13 +203,30 @@ static int32_t read_vddh_mv(void)
     return (raw * 6000) / 4096;
 }
 
+/* Piecewise 1S LiPo discharge curve under load (mV -> %) */
 static int battery_mv_to_pct(int32_t mv)
 {
-    if (mv <= 3300) return 0;
-    if (mv >= 4200) return 100;
-    return (int)(((mv - 3300) * 100) / 900);
+    static const int16_t mv_tbl[]  = { 3400, 3500, 3600, 3680, 3750, 3820, 3920, 4020, 4150 };
+    static const uint8_t pct_tbl[] = {    0,    5,   10,   20,   35,   50,   70,   85,  100 };
+    const int n = (int)(sizeof(mv_tbl) / sizeof(mv_tbl[0]));
+
+    if (mv <= mv_tbl[0]) {
+        return 0;
+    }
+    if (mv >= mv_tbl[n - 1]) {
+        return 100;
+    }
+    for (int i = 0; i < n - 1; i++) {
+        if (mv <= mv_tbl[i + 1]) {
+            int32_t dv = mv_tbl[i + 1] - mv_tbl[i];
+            int32_t dp = pct_tbl[i + 1] - pct_tbl[i];
+            return (int)(pct_tbl[i] + ((mv - mv_tbl[i]) * dp) / dv);
+        }
+    }
+    return 100;
 }
 
+static volatile int32_t latest_bat_mv = 0;
 static volatile uint32_t tx_pkt_count = 0;
 static volatile uint8_t lsm_who_am_i = 0;
 
@@ -247,7 +264,7 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                     nrf_power_gpregret_set(NRF_POWER, 0, 0x57);
                     sys_reboot(SYS_REBOOT_COLD);
                 } else if (strcmp(buf, "bat") == 0) {
-                    int32_t bat_mv = read_vddh_mv();
+                    int32_t bat_mv = latest_bat_mv;
                     int bat_pct = battery_mv_to_pct(bat_mv);
                     char msg[64];
                     int len = snprintf(msg, sizeof(msg),
@@ -257,7 +274,7 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                         uart_poll_out(uart, (unsigned char)msg[i]);
                     }
                 } else if (strcmp(buf, "status") == 0) {
-                    int32_t bat_mv = read_vddh_mv();
+                    int32_t bat_mv = latest_bat_mv;
                     int bat_pct = battery_mv_to_pct(bat_mv);
                     char msg[160];
                     int len = snprintf(msg, sizeof(msg),
@@ -290,7 +307,6 @@ K_THREAD_DEFINE(cdc_dfu_tid, 1024, cdc_dfu_thread, NULL, NULL, NULL, 7, 0, 0);
 
 int main(void)
 {
-    uint8_t reset_reas = (uint8_t)(NRF_POWER->RESETREAS & 0xFFU);
     NRF_POWER->RESETREAS = 0xFFFFFFFFU;
 
     /* Turn on ProMicro/SuperMini blue LED (P0.15) immediately to show main() started */
@@ -379,13 +395,16 @@ int main(void)
         .flags = cal_flag,
     };
 
+    latest_bat_mv = read_vddh_mv();
+    uint32_t bat_pct_cached = (uint32_t)battery_mv_to_pct(latest_bat_mv);
+
     const uint32_t period_cyc = k_us_to_cyc_near32(500);
     uint32_t next_cyc = k_cycle_get_32();
     uint8_t seq = 0;
 
     while (1) {
         if (lsm_read_regs(LSM_OUTX_L_G, raw, 12) == 0) {
-            /* Raw LSM6DSV: Gyro ±2000 dps (70 mdps/LSB), Accel ±16g (1/2048 g/LSB) */
+            /* Raw LSM6DSV: Gyro ±2000 dps (70 mdps/LSB), Accel ±4g (0.122 mg/LSB) */
             int16_t rg0 = (int16_t)(raw[0] | (raw[1] << 8));
             int16_t rg1 = (int16_t)(raw[2] | (raw[3] << 8));
             int16_t rg2 = (int16_t)(raw[4] | (raw[5] << 8));
@@ -431,11 +450,17 @@ int main(void)
             pkt.ay = clamp_i16(-az);
             pkt.az = clamp_i16(-ax);
 #endif
+            if ((tx_pkt_count & 0xFFFU) == 0U && tx_pkt_count > 0U) {
+                int32_t sample_mv = read_vddh_mv();
+                latest_bat_mv = (latest_bat_mv * 3 + sample_mv) / 4;
+                bat_pct_cached = (uint32_t)battery_mv_to_pct(latest_bat_mv);
+            }
             uint32_t up_s = (uint32_t)(k_uptime_get() / 1000LL);
             if (up_s > 127U) {
                 up_s = 127U;
             }
-            pkt.flags = (uint16_t)((cal_flag & 1U) | ((up_s & 0x7FU) << 1) | ((uint16_t)reset_reas << 8));
+            uint32_t usb_chg = (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) ? 1U : 0U;
+            pkt.flags = SGB_FLAGS_PACK(cal_flag, bat_pct_cached, usb_chg, up_s);
             pkt.seq = seq++;
             memcpy(tx_payload.data, &pkt, sizeof(pkt));
             int tx_err = esb_write_payload(&tx_payload);
