@@ -21,6 +21,7 @@
 #define LSM_CTRL6       0x15
 #define LSM_CTRL7       0x16
 #define LSM_CTRL8       0x17
+#define LSM_CTRL9       0x18
 #define LSM_OUTX_L_G    0x22 /* 12 bytes: Gx, Gy, Gz, Ax, Ay, Az (int16 LE) */
 
 static const struct spi_dt_spec lsm_spi = SPI_DT_SPEC_GET(
@@ -62,9 +63,12 @@ static void lsm_init_1920hz(void)
     /* BDU = 1, IF_INC = 1 */
     lsm_write_reg(LSM_CTRL3, 0x44);
 
-    /* Accel = 1920 Hz High-Performance (0x0A), ±16g (CTRL8 = 0x03) */
+    /* Accel = 1920 Hz High-Performance (0x0A), ±4g (FS_XL=1 -> exact 8192 LSB/g DS4 scale)
+     * + hardware LPF2_XL_EN (CTRL9=0x08) with HP_LPF2_XL_BW=3 (ODR/45 ≈ 43 Hz) in CTRL8=0x61
+     */
     lsm_write_reg(LSM_CTRL1, 0x0A);
-    lsm_write_reg(LSM_CTRL8, 0x03);
+    lsm_write_reg(LSM_CTRL8, 0x61);
+    lsm_write_reg(LSM_CTRL9, 0x08);
 
     /* Gyro = 1920 Hz High-Performance (0x0A), ±2000 dps (FS_G=4) + LPF1_G_BW=2 (~156 Hz) */
     lsm_write_reg(LSM_CTRL2, 0x0A);
@@ -396,14 +400,14 @@ int main(void)
 
             /* Exact DS4 scaling:
              * Gyro:  70 mdps/LSB * 16 LSB/(deg/s) = 1.120 -> * 1120 / 1000
-             * Accel: (1/2048 g/LSB) * 8192 LSB/g  = * 4
+             * Accel: ±4g = 0.122 mg/LSB = 8192 LSB/g -> 1:1 exact DS4 scale
              */
             int32_t gx = (g0 * 1120) / 1000;
             int32_t gy = (g1 * 1120) / 1000;
             int32_t gz = (g2 * 1120) / 1000;
-            int32_t ax = a0 * 4;
-            int32_t ay = a1 * 4;
-            int32_t az = a2 * 4;
+            int32_t ax = a0;
+            int32_t ay = a1;
+            int32_t az = a2;
 
 #if defined(SGB_ORIENT_INVERTED)
             pkt.gx = clamp_i16(-gy);
