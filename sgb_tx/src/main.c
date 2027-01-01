@@ -5,6 +5,7 @@
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/nrf_clock_control.h>
 #include <zephyr/usb/usb_device.h>
+#include <zephyr/usb/class/usb_hid.h>
 #include <zephyr/sys/reboot.h>
 #include <hal/nrf_gpio.h>
 #include <hal/nrf_power.h>
@@ -226,11 +227,151 @@ static int battery_mv_to_pct(int32_t mv)
     return 100;
 }
 
+/* Exact 47-byte DS4 HID Report Descriptor (same as holyiot_rx / fix35) */
+static const uint8_t ds4_report_desc[] = {
+    0x05, 0x01,       /* Usage Page (Generic Desktop) */
+    0x09, 0x05,       /* Usage (Game Pad) */
+    0xA1, 0x01,       /* Collection (Application) */
+    0x85, 0x01,       /*   Report ID (1) */
+    0x06, 0x00, 0xFF, /*   Usage Page (Vendor Defined 0xFF00) */
+    0x09, 0x01,       /*   Usage (0x01) */
+    0x15, 0x00,       /*   Logical Minimum (0) */
+    0x26, 0xFF, 0x00, /*   Logical Maximum (255) */
+    0x75, 0x08,       /*   Report Size (8) */
+    0x95, 0x3F,       /*   Report Count (63) */
+    0x81, 0x02,       /*   Input (Data,Var,Abs) */
+    0x85, 0x02,       /*   Report ID (2) */
+    0x09, 0x02,       /*   Usage (0x02) */
+    0x95, 0x2F,       /*   Report Count (47) */
+    0x91, 0x02,       /*   Output (Data,Var,Abs) */
+    0x85, 0x05,       /*   Report ID (5) */
+    0x09, 0x03,       /*   Usage (0x03) */
+    0x95, 0x29,       /*   Report Count (41) */
+    0xB1, 0x02,       /*   Feature (Data,Var,Abs) */
+    0x85, 0x09,       /*   Report ID (9) */
+    0x09, 0x04,       /*   Usage (0x04) */
+    0x95, 0x10,       /*   Report Count (16) */
+    0xB1, 0x02,       /*   Feature (Data,Var,Abs) */
+    0xC0              /* End Collection */
+};
+
+static struct k_spinlock imu_lock;
+static struct sgb_rf_packet latest_pkt;
+static const struct device *hid_dev = NULL;
+static K_SEM_DEFINE(ep_ready_sem, 1, 1);
+
 static volatile int32_t latest_bat_mv = 0;
 static volatile uint32_t tx_pkt_count = 0;
+static volatile uint32_t hid_tx_count = 0;
 static volatile uint8_t lsm_who_am_i = 0;
 
+static volatile bool hid_ready = false;
 static volatile bool usb_active = false;
+static volatile bool usb_configured = false;
+static volatile uint32_t last_hid_tx_cyc = 0;
+
+static void usb_status_cb(enum usb_dc_status_code status, const uint8_t *param)
+{
+    ARG_UNUSED(param);
+    if (status == USB_DC_CONFIGURED) {
+        usb_configured = true;
+        k_sem_give(&ep_ready_sem);
+    } else if (status == USB_DC_DISCONNECTED || status == USB_DC_SUSPEND || status == USB_DC_RESET) {
+        usb_configured = false;
+    }
+}
+
+static void hid_int_in_ready(const struct device *dev)
+{
+    ARG_UNUSED(dev);
+    last_hid_tx_cyc = k_cycle_get_32();
+    hid_tx_count++;
+    k_sem_give(&ep_ready_sem);
+}
+
+static const struct hid_ops ds4_hid_ops = {
+    .int_in_ready = hid_int_in_ready,
+};
+
+static inline bool is_usb_hid_streaming(void)
+{
+    if (!usb_active || !usb_configured || hid_tx_count == 0U) {
+        return false;
+    }
+    if (!(NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)) {
+        return false;
+    }
+    return k_cyc_to_ms_floor32(k_cycle_get_32() - last_hid_tx_cyc) < 50U;
+}
+
+/* Standalone wired 1000 Hz DS4 USB HID output thread (runs when plugged into a PC) */
+static void usb_hid_thread(void *p1, void *p2, void *p3)
+{
+    ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
+    uint8_t report[64];
+    uint8_t counter = 0;
+
+    while (1) {
+        if (!hid_ready || !hid_dev || !usb_active || !usb_configured ||
+            !(NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)) {
+            k_msleep(20);
+            continue;
+        }
+
+        k_sem_take(&ep_ready_sem, K_MSEC(5));
+
+        struct sgb_rf_packet snap;
+        k_spinlock_key_t key = k_spin_lock(&imu_lock);
+        snap = latest_pkt;
+        k_spin_unlock(&imu_lock, key);
+
+        memset(report, 0, sizeof(report));
+        report[0] = 0x01;       /* DS4 Input Report ID */
+        report[1] = 0x80;       /* LX center */
+        report[2] = 0x80;       /* LY center */
+        report[3] = 0x80;       /* RX center */
+        report[4] = 0x80;       /* RY center */
+        report[5] = 0x08;       /* D-pad neutral, face buttons released */
+        report[6] = 0x00;       /* Shoulder/Share/Options/Stick buttons released */
+        report[7] = (uint8_t)((counter++ & 0x3F) << 2);
+
+        uint64_t now_us = k_cyc_to_us_floor64(k_cycle_get_32());
+        uint16_t ts = (uint16_t)(((now_us * 3ULL) / 16ULL) & 0xFFFFU);
+        report[10] = (uint8_t)(ts & 0xFF);
+        report[11] = (uint8_t)((ts >> 8) & 0xFF);
+
+        report[13] = (uint8_t)(snap.gx & 0xFF);
+        report[14] = (uint8_t)((snap.gx >> 8) & 0xFF);
+        report[15] = (uint8_t)(snap.gy & 0xFF);
+        report[16] = (uint8_t)((snap.gy >> 8) & 0xFF);
+        report[17] = (uint8_t)(snap.gz & 0xFF);
+        report[18] = (uint8_t)((snap.gz >> 8) & 0xFF);
+
+        report[19] = (uint8_t)(snap.ax & 0xFF);
+        report[20] = (uint8_t)((snap.ax >> 8) & 0xFF);
+        report[21] = (uint8_t)(snap.ay & 0xFF);
+        report[22] = (uint8_t)((snap.ay >> 8) & 0xFF);
+        report[23] = (uint8_t)(snap.az & 0xFF);
+        report[24] = (uint8_t)((snap.az >> 8) & 0xFF);
+
+        unsigned int bat_pct = SGB_FLAGS_BAT_PCT(snap.flags);
+        if (bat_pct > 100U) {
+            bat_pct = 100U;
+        }
+        uint8_t ds4_bat = (uint8_t)((bat_pct + 5U) / 10U);
+        report[30] = (bat_pct >= 98U) ? 0x1B : (uint8_t)(0x10U | ds4_bat);
+        report[35] = 0x80;      /* Touchpad finger 1 inactive */
+        report[39] = 0x80;      /* Touchpad finger 2 inactive */
+
+        int err = hid_int_ep_write(hid_dev, report, sizeof(report), NULL);
+        if (err != 0) {
+            k_msleep(2);
+            k_sem_give(&ep_ready_sem);
+        }
+    }
+}
+
+K_THREAD_DEFINE(usb_hid_tid, 1024, usb_hid_thread, NULL, NULL, NULL, 2, 0, 0);
 
 /* Optional USB CDC 'dfu'/'status'/'bat' listener thread */
 static void cdc_dfu_thread(void *p1, void *p2, void *p3)
@@ -244,8 +385,8 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
     int idx = 0;
     while (1) {
         if (!usb_active) {
-            if (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) {
-                if (usb_enable(NULL) == 0) {
+            if (hid_ready && (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)) {
+                if (usb_enable(usb_status_cb) == 0) {
                     usb_active = true;
                 }
             }
@@ -276,15 +417,16 @@ static void cdc_dfu_thread(void *p1, void *p2, void *p3)
                 } else if (strcmp(buf, "status") == 0) {
                     int32_t bat_mv = latest_bat_mv;
                     int bat_pct = battery_mv_to_pct(bat_mv);
-                    char msg[160];
+                    char msg[180];
                     int len = snprintf(msg, sizeof(msg),
-                        "tx=%u ok=%u fail=%u rf=%d err=%d clk=0x%x ch=%u who=0x%02x bat=%dmV(%d%%)\r\n",
+                        "tx=%u hid=%u wired=%u ok=%u fail=%u rf=%d err=%d ch=%u who=0x%02x bat=%dmV(%d%%)\r\n",
                         (unsigned int)tx_pkt_count,
+                        (unsigned int)hid_tx_count,
+                        is_usb_hid_streaming() ? 1U : 0U,
                         (unsigned int)tx_ok_count,
                         (unsigned int)tx_fail_count,
                         (int)rf_init_err,
                         (int)last_tx_err,
-                        (unsigned int)NRF_CLOCK->HFCLKSTAT,
                         (unsigned int)NRF_RADIO->FREQUENCY,
                         (unsigned int)lsm_who_am_i,
                         (int)bat_mv,
@@ -315,8 +457,15 @@ int main(void)
 
     clocks_start();
 
+    hid_dev = device_get_binding("HID_0");
+    if (hid_dev) {
+        usb_hid_register_device(hid_dev, ds4_report_desc, sizeof(ds4_report_desc), &ds4_hid_ops);
+        usb_hid_init(hid_dev);
+    }
+    hid_ready = true;
+
     if (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) {
-        if (usb_enable(NULL) == 0) {
+        if (usb_enable(usb_status_cb) == 0) {
             usb_active = true;
         }
     }
@@ -462,13 +611,20 @@ int main(void)
             uint32_t usb_chg = (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) ? 1U : 0U;
             pkt.flags = SGB_FLAGS_PACK(cal_flag, bat_pct_cached, usb_chg, up_s);
             pkt.seq = seq++;
-            memcpy(tx_payload.data, &pkt, sizeof(pkt));
-            int tx_err = esb_write_payload(&tx_payload);
-            if (tx_err != 0) {
-                esb_flush_tx();
-                tx_err = esb_write_payload(&tx_payload);
+
+            k_spinlock_key_t key = k_spin_lock(&imu_lock);
+            latest_pkt = pkt;
+            k_spin_unlock(&imu_lock, key);
+
+            if (!is_usb_hid_streaming()) {
+                memcpy(tx_payload.data, &pkt, sizeof(pkt));
+                int tx_err = esb_write_payload(&tx_payload);
+                if (tx_err != 0) {
+                    esb_flush_tx();
+                    tx_err = esb_write_payload(&tx_payload);
+                }
+                last_tx_err = tx_err;
             }
-            last_tx_err = tx_err;
             tx_pkt_count++;
             if ((tx_pkt_count & 0xFF) == 0) {
                 nrf_gpio_pin_toggle(NRF_GPIO_PIN_MAP(0, 15));
